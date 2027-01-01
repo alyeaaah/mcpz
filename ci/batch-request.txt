@@ -1,1 +1,1 @@
-Security foundation #2: first batch after GitHub Actions enabled on fork.
+Security batch: #3, #4, #5, #6, #7, #9, #12 (reviewed staging integration).
