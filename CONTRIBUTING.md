@@ -49,61 +49,22 @@ Enhancement suggestions are welcome! Include:
 - Examples of how it would work
 - Potential implementation approach (optional)
 
-### Pull Requests
+### Pull Requests and staging integration
 
-1. **Fork the repository**
+1. Fork/clone the repository. Preserve the upstream MIT license and attribution.
+2. Fetch `staging` and create one issue branch from its latest commit:
    ```bash
-   git clone https://github.com/alyeaaah/mcpz.git
-   cd mcpz
-   git remote add upstream https://github.com/shashikanth-gs/mcp-ssh-bridge.git
+   git fetch origin staging
+   git switch -c issue/2-ci-foundation origin/staging
    ```
+3. Follow the issue dependency order. Add positive and negative tests, update docs, and run local checks before opening a PR. Use only synthetic credentials and isolated targets.
+4. Commit atomic changes; push the issue branch and open a PR **to `staging`**, not `main`. Record exact commands, results, caveats, and acceptance criteria. Use `Refs #N` so the issue remains open until release.
+5. Review and merge only if the changes are ready and local gates pass. Refresh from latest staging before the next issue.
+6. Once a batch is ready, run the Tests workflow manually for `staging`, or create a dedicated PR updating `ci/batch-request.txt` to request a batch run. No expensive CI runs on ordinary issue PRs. A successful run applies only to its exact staging commit.
+7. Open `staging` → `main` only after the full batch succeeds on the exact staging SHA and main is an ancestor. Require the `release-gate` check and reviewed acceptance evidence before merging; if either branch changes, revalidate. Do not bypass failed checks.
+8. Verify the resulting main tree; close only fully accepted issues. Never deploy or publish automatically. Keep real credentials and VPS details out of the public repository.
 
-2. **Create a feature branch**
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
-
-3. **Make your changes**
-   - Follow coding standards (see below)
-   - Add tests for new functionality
-   - Update documentation as needed
-   - Keep commits atomic and well-described
-
-4. **Test your changes**
-   ```bash
-   # Run tests
-   pytest
-   
-   # Check code style
-   black src/ tests/
-   flake8 src/ tests/
-   mypy src/
-   ```
-
-5. **Commit your changes**
-   ```bash
-   git add .
-   git commit -m "feat: add new feature description"
-   ```
-   
-   Follow [Conventional Commits](https://www.conventionalcommits.org/):
-   - `feat:` - New feature
-   - `fix:` - Bug fix
-   - `docs:` - Documentation changes
-   - `test:` - Test additions or changes
-   - `refactor:` - Code refactoring
-   - `chore:` - Maintenance tasks
-
-6. **Push to your fork**
-   ```bash
-   git push origin feature/your-feature-name
-   ```
-
-7. **Create Pull Request**
-   - Go to GitHub and create a PR from your fork
-   - Fill in the PR template
-   - Link related issues
-   - Wait for review
+See [AGENTS.md](AGENTS.md) and [roadmap](docs/ROADMAP.md) for gates and sequencing.
 
 ## Development Setup
 
