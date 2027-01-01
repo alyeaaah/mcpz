@@ -1,5 +1,6 @@
 """Configuration models."""
 
+import ipaddress
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +46,7 @@ class ServerConfig:
     api_key: Optional[str] = None
     allowed_hosts: List[str] = field(default_factory=list)
     cors_origins: List[str] = field(default_factory=list)
+    trusted_proxy_ips: List[str] = field(default_factory=lambda: ["127.0.0.1", "::1"])
     allow_unauthenticated_http: bool = False
     allow_shared_shell_sessions: bool = False
     rate_limit_per_minute: int = 60
@@ -70,6 +72,9 @@ class ServerConfig:
                 self.oauth = OAuthConfig(enabled=True)
             else:
                 self.oauth = OAuthConfig(enabled=False)
+
+        for proxy in self.trusted_proxy_ips:
+            ipaddress.ip_address(proxy)  # Reject wildcard, DNS and broad CIDRs.
 
         if self.rate_limit_per_minute < 1:
             raise ValueError("rate_limit_per_minute must be greater than 0")

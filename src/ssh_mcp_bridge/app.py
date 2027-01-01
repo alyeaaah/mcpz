@@ -97,6 +97,8 @@ class Application:
             host=self.config.server.host,
             port=self.config.server.port,
             log_level=self.config.server.log_level.lower(),
+            proxy_headers=True,
+            forwarded_allow_ips=",".join(self.config.server.trusted_proxy_ips),
         )
 
     def _run_stdio(self):

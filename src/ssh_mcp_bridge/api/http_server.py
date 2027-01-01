@@ -5,13 +5,15 @@ import logging
 import os
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Security
+from fastapi import Depends, FastAPI, HTTPException, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastmcp.server.auth import MultiAuth, RemoteAuthProvider
-from fastmcp.server.auth.providers.jwt import JWTVerifier, StaticTokenVerifier
+from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from pydantic import AnyHttpUrl, BaseModel
+from starlette.responses import JSONResponse
 
+from ssh_mcp_bridge.api.identity import SubjectJWTVerifier, require_https_url
 from ssh_mcp_bridge.api.mcp_server import create_mcp_server
 from ssh_mcp_bridge.api.rate_limiter import SlidingWindowRateLimiter
 from ssh_mcp_bridge.models.config import ServerConfig
@@ -130,9 +132,13 @@ def create_fastmcp_auth(server_config: ServerConfig):
                 raise ValueError("oauth.provider=jwt requires jwks_uri")
             if not oauth.base_url:
                 raise ValueError("oauth.provider=jwt requires oauth.base_url or BASE_URL")
-            jwt_verifier = JWTVerifier(
+            require_https_url(oauth.issuer, "issuer")
+            require_https_url(oauth.jwks_uri, "jwks_uri")
+            require_https_url(oauth.base_url, "base_url")
+            jwt_verifier = SubjectJWTVerifier(
                 jwks_uri=oauth.jwks_uri,
-                issuer=oauth.issuer.rstrip("/"),
+                issuer=oauth.issuer,
+                algorithm="RS256",
                 audience=oauth.audience,
                 required_scopes=oauth.required_scopes or None,
                 ssrf_safe=True,
@@ -192,28 +198,21 @@ def _validate_http_security(
 ) -> None:
     """Reject unsafe HTTP configurations before the listening socket opens."""
     is_loopback = _is_loopback_host(server_config.host)
-    if auth is None and not is_loopback and not server_config.allow_unauthenticated_http:
-        raise ValueError(
-            "Unauthenticated HTTP may only bind to loopback. Configure authentication "
-            "or explicitly set allow_unauthenticated_http=true."
-        )
-
-    if not is_loopback and not server_config.allowed_hosts:
-        raise ValueError("Non-loopback HTTP requires an explicit allowed_hosts list")
+    oauth = server_config.oauth
+    remote = not is_loopback or bool(oauth and oauth.enabled)
+    if auth is None or server_config.allow_unauthenticated_http:
+        raise ValueError("Unauthenticated HTTP is disabled; use isolated stdio for development")
+    if remote and not server_config.allowed_hosts:
+        raise ValueError("Remote HTTP requires an explicit allowed_hosts list")
     if "*" in server_config.allowed_hosts:
         raise ValueError("allowed_hosts must not contain '*' in HTTP mode")
-    if not is_loopback and "*" in server_config.cors_origins:
-        raise ValueError("cors_origins must not contain '*' for non-loopback HTTP")
-
+    if "*" in server_config.cors_origins:
+        raise ValueError("cors_origins must not contain '*' in HTTP mode")
+    if remote and (server_config.auth_mode != "oidc" or not oauth or oauth.provider != "jwt"):
+        raise ValueError("Remote HTTP requires explicit OIDC JWT authentication")
     hosts = service.session_manager.config.hosts
-    shared_shell_hosts = [host.name for host in hosts if host.execution_mode == "shell"]
-    if shared_shell_hosts and not server_config.allow_shared_shell_sessions:
-        joined = ", ".join(shared_shell_hosts)
-        raise ValueError(
-            "HTTP mode cannot use globally shared shell sessions by default. "
-            f"Use execution_mode=exec for: {joined}. If this is an intentionally "
-            "single-principal deployment, set allow_shared_shell_sessions=true."
-        )
+    if any(host.execution_mode == "shell" for host in hosts) or server_config.allow_shared_shell_sessions:
+        raise ValueError("HTTP mode cannot use shared shell sessions")
 
 
 def create_http_server(
@@ -270,6 +269,30 @@ def create_http_server(
         allow_headers=["*"],
     )
 
+    # These checks cover REST, MCP, and discovery alike. Scheme is supplied by
+    # ASGI/Uvicorn, never by a caller-controlled header read directly here.
+    remote = not _is_loopback_host(server_config.host) or bool(
+        server_config.oauth and server_config.oauth.enabled
+    )
+
+    @app.middleware("http")
+    async def enforce_transport(request: Request, call_next):
+        if not remote and (request.client is None or not _is_loopback_host(request.client.host)
+                           or not _is_loopback_host(request.url.hostname or "")):
+            return JSONResponse({"detail": "Development HTTP is loopback only"}, status_code=403)
+        if remote and request.url.scheme != "https":
+            return JSONResponse({"detail": "HTTPS required"}, status_code=400)
+        if server_config.allowed_hosts:
+            hosts = request.headers.getlist("host")
+            if len(hosts) != 1 or hosts[0].lower() not in {
+                host.lower() for host in server_config.allowed_hosts
+            }:
+                return JSONResponse({"detail": "Untrusted host"}, status_code=421)
+        origins = request.headers.getlist("origin")
+        if origins and (len(origins) != 1 or origins[0] not in server_config.cors_origins):
+            return JSONResponse({"detail": "Untrusted origin"}, status_code=403)
+        return await call_next(request)
+
     # REST compatibility endpoints validate through the same provider as MCP,
     # and are rate-limited with the same per-client budget FastMCP applies to
     # /mcp so the REST routes cannot be used to bypass it.
@@ -300,9 +323,10 @@ def create_http_server(
                     detail="Invalid or expired credentials",
                     headers={"WWW-Authenticate": 'Bearer realm="mcp"'},
                 )
-            result = {"auth_type": "bearer", "client_id": access_token.client_id}
+            result = {"auth_type": "bearer", "client_id": access_token.client_id,
+                      "subject": access_token.subject or access_token.client_id}
 
-        client_id = result.get("client_id", "anonymous")
+        client_id = result.get("subject", "anonymous")
         if not rest_rate_limiter.allow(client_id):
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 

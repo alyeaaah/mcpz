@@ -15,14 +15,12 @@ services:
     # Environment variables
     environment:
       - SSH_MCP_LOG_LEVEL=${SSH_MCP_LOG_LEVEL:-INFO}
-      # OAuth/OIDC Configuration (optional)
-      - AUTH_MODE=${AUTH_MODE:-api_key}
+      # Remote HTTP requires OIDC; supply independently configured IdP values.
+      - AUTH_MODE=${AUTH_MODE:-oidc}
       - IDP_ISSUER=${IDP_ISSUER:-}
       - IDP_AUDIENCE=${IDP_AUDIENCE:-}
       - IDP_JWKS_URI=${IDP_JWKS_URI:-}
-      # API Key (used when AUTH_MODE=api_key)
-      # Startup fails closed when this is empty; set API_KEY in .env or the shell.
-      - API_KEY=${API_KEY:-}
+      - BASE_URL=${BASE_URL:-}
 
     # Mount configuration and SSH keys
     volumes:

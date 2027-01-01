@@ -60,7 +60,7 @@ def create_mcp_server(
 
         def rate_limit_identity(_context) -> str:
             token = get_access_token()
-            return token.client_id if token else "anonymous"
+            return (token.subject or token.client_id) if token else "anonymous"
 
         mcp.add_middleware(
             SlidingWindowRateLimitingMiddleware(
