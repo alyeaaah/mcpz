@@ -13,4 +13,5 @@ RUN for f in /usr/local/libexec/mcpz-src/*.py; do \
     rm -rf /usr/local/libexec/mcpz-src
 COPY ci/operations-fixture/systemctl.py /usr/bin/systemctl
 COPY ci/operations-fixture/operations.json /etc/mcpz/operations.json
-RUN chmod 0755 /usr/bin/systemctl && chmod 0600 /etc/mcpz/operations.json
+RUN chmod 0755 /usr/bin/systemctl && chmod 0600 /etc/mcpz/operations.json && \
+    sed -i "s/@FINGERPRINT@/$(cat /etc/mcpz/fixture-fingerprint)/" /etc/mcpz/operations.json

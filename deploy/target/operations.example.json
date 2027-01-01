@@ -1,5 +1,14 @@
 {
   "version": 1,
   "packages": ["nginx", "nginx-common", "certbot", "htop"],
-  "services": ["nginx.service", "docker.service"]
+  "services": ["nginx.service", "docker.service"],
+  "docker_engine": {
+    "versions": {
+      "containerd.io": "REVIEWED-VERSION",
+      "docker-buildx-plugin": "REVIEWED-VERSION",
+      "docker-ce": "REVIEWED-VERSION",
+      "docker-ce-cli": "REVIEWED-VERSION",
+      "docker-compose-plugin": "REVIEWED-VERSION"
+    }
+  }
 }

@@ -12,9 +12,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ops_common as common  # noqa: E402
+import ops_docker_setup  # noqa: E402
 import ops_system  # noqa: E402
 
-MODULES = (ops_system,)
+MODULES = (ops_system, ops_docker_setup)
 READS = {name: handler for module in MODULES for name, handler in module.READS.items()}
 # name -> (plan(args) -> (preview, state), apply(args, preview, job) -> result)
 WRITES = {name: pair for module in MODULES for name, pair in module.WRITES.items()}

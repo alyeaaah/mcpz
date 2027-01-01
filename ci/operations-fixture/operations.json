@@ -1,5 +1,10 @@
 {
   "version": 1,
   "packages": ["mcpz-demo", "mcpz-demo-lib", "mcpz-broken"],
-  "services": ["nginx.service", "demo.service", "failing.service"]
+  "services": ["nginx.service", "demo.service", "failing.service"],
+  "docker_engine": {
+    "repository": "file:/srv/apt-docker", "suite": "./", "fingerprint": "@FINGERPRINT@",
+    "versions": {"containerd.io": "1.0", "docker-buildx-plugin": "1.0", "docker-ce": "28.0",
+                 "docker-ce-cli": "1.0", "docker-compose-plugin": "1.0"}
+  }
 }

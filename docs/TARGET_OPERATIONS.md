@@ -60,3 +60,25 @@ gateway.
 - There is no full upgrade, distribution upgrade, purge or autoremove.
 - Packages are not rolled back automatically. A package left unconfigured is
   reported as `outcome_unknown`; run `dpkg --audit`.
+
+## Docker Engine installation (#15)
+
+`docker.install` (`plan_docker_install`, no arguments) installs five packages at
+the exact versions in the policy's `docker_engine.versions`.
+
+Before planning, the operator provisions Docker's public signing key on the
+target as root-owned `/etc/mcpz/docker-archive-keyring.asc`, mode 0644, obtained
+and checked out of band. MCPZ never downloads it. The helper requires the
+fingerprint `9DC858229FC7DD38854AE2D88D81803C0EBFCD88` for the official
+repository. A mirror must name its own `repository` and `fingerprint`.
+
+- Ubuntu amd64 and arm64 only. Any existing container runtime, including Docker
+  at another version, is preserved and the plan is refused, because an upgrade
+  restarts every workload.
+- A failed signature, missing version, removal or upgrade of any installed
+  package stops the run and removes the added repository.
+- Success requires the exact versions, an active `docker.service`, an engine
+  response and a working Compose plugin.
+- Rollback after installation is manual: stop workloads, then `apt-get remove`
+  the five packages and delete `mcpz-docker.sources` and `mcpz-docker.asc`.
+  `/var/lib/docker` is never deleted.

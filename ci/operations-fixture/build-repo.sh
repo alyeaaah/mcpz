@@ -33,6 +33,15 @@ chmod 0755 /usr/local/bin/fixture-publish
 fixture-publish "$repo"
 rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
 echo 'deb [signed-by=/etc/apt/keyrings/fixture.asc] file:/srv/apt ./' > /etc/apt/sources.list.d/fixture.list
+# Stand-in for the vendor repository: same package names, separate signed source.
+mkdir -p /srv/apt-docker
+docker_stub='mkdir -p /usr/bin; printf "#!/bin/sh\\ncase \"\$*\" in \"compose version --short\") echo 2.0;; version*) echo 28.0;; *) exit 64;; esac\\n" > /usr/bin/docker; chmod 0755 /usr/bin/docker; python3 -I /usr/bin/systemctl start docker.service'
+for package in containerd.io docker-buildx-plugin docker-ce-cli docker-compose-plugin; do repo=/srv/apt-docker deb "$package" 1.0; done
+repo=/srv/apt-docker deb docker-ce 28.0 "$docker_stub" 'containerd.io, docker-ce-cli'
+fixture-publish /srv/apt-docker
+install -d -m 0755 /etc/mcpz
+install -m 0644 /etc/apt/keyrings/fixture.asc /etc/mcpz/docker-archive-keyring.asc
+gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10; exit}' > /etc/mcpz/fixture-fingerprint
 # A newer version appears only after the approved index refresh is exercised.
 mkdir -p /srv/apt-next
 repo=/srv/apt-next deb mcpz-demo 1.1 '' mcpz-demo-lib

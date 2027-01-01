@@ -67,6 +67,8 @@ TARGET_OPERATIONS: dict[str, TargetOperation] = {
         "read", NoArgs, "Show the state of services approved in the target policy."),
     "services.change": TargetOperation(
         "high", ServicesChangeArgs, "Plan start, stop, restart or reload of one approved service.", 120),
+    "docker.install": TargetOperation(
+        "high", NoArgs, "Plan Docker Engine and Compose installation at the versions reviewed in the target policy.", 900),
 }
 
 

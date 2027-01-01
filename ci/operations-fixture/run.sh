@@ -35,4 +35,4 @@ smoke() {
     --mount "type=bind,src=$PWD/ci/operations-fixture,dst=/fixture,readonly" \
     --entrypoint python mcpz-ci:local "/fixture/smoke_$1.py"
 }
-for suite in ${*:-system}; do smoke "$suite"; done
+for suite in ${*:-system docker_install}; do smoke "$suite"; done
