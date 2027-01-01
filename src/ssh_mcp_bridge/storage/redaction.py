@@ -10,6 +10,17 @@ _PATTERNS = (
 )
 
 
+def redact_data(value):
+    """Redact every string inside a JSON-compatible value."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [redact_data(item) for item in value]
+    if isinstance(value, dict):
+        return {key: redact_data(item) for key, item in value.items()}
+    return value
+
+
 def redact(text: str) -> str:
     for pattern in _PATTERNS:
         text = pattern.sub("[REDACTED]", text)

@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "packages": ["mcpz-demo", "mcpz-demo-lib", "mcpz-broken"],
+  "services": ["nginx.service", "demo.service", "failing.service"]
+}

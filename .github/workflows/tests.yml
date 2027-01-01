@@ -34,6 +34,8 @@ jobs:
         run: docker build -t mcpz-ci:local .
       - name: Isolated Ubuntu SSH and CLI smoke
         run: bash ci/ssh-fixture/run.sh
+      - name: Typed target operations on a disposable Ubuntu target
+        run: bash ci/operations-fixture/run.sh
   release-gate:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

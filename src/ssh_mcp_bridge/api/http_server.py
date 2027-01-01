@@ -1,5 +1,6 @@
 """HTTP server implementation with FastMCP authentication."""
 
+import asyncio
 import ipaddress
 import logging
 import os
@@ -21,7 +22,7 @@ from ssh_mcp_bridge.api.rate_limiter import SlidingWindowRateLimiter
 from ssh_mcp_bridge.models.config import ServerConfig
 from ssh_mcp_bridge.services.mcp_service import McpService
 from ssh_mcp_bridge.storage.identity import current_subject, verified_subject
-from ssh_mcp_bridge.models.policy import PolicyDenied
+from ssh_mcp_bridge.models.policy import PolicyDenied, TargetDenied
 from ssh_mcp_bridge.storage.redaction import redact
 
 logger = logging.getLogger(__name__)
@@ -464,6 +465,31 @@ def create_http_server(
             raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except Exception as error:
             raise _internal_server_error("File write plan", error) from None
+
+    class TargetOperationRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        host: str
+        operation: str = Field(max_length=64)
+        args: dict = Field(default_factory=dict)
+
+    def target_operation(method, request: TargetOperationRequest):
+        try:
+            return method(request.host, request.operation, request.args)
+        except TargetDenied as error:
+            raise HTTPException(status_code=409, detail=str(error)) from None
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
+        except Exception as error:
+            raise _internal_server_error("Target operation", error) from None
+
+    # Planning on a target can take a while; keep the event loop free.
+    @app.post("/api/v1/operations/query", dependencies=[Depends(verify_authentication)])
+    async def query_target(request: TargetOperationRequest):
+        return await asyncio.to_thread(target_operation, service.read_target, request)
+
+    @app.post("/api/v1/operations/plan", dependencies=[Depends(verify_authentication)])
+    async def plan_target(request: TargetOperationRequest):
+        return await asyncio.to_thread(target_operation, service.plan_target, request)
 
     register_operator_approval(app, service, server_config)
 

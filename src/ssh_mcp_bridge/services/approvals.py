@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 
+from ssh_mcp_bridge.models.operations import TARGET_OPERATIONS
 from ssh_mcp_bridge.models.policy import CATALOG, PolicyDenied
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import actor_reference
@@ -93,7 +94,11 @@ class ApprovalService:
         if subject is None:
             raise PolicyDenied("Verified identity required")
         now = int(time.time())
-        target_state = self.manager.preview_write_precondition(host, operation, validated.model_dump())
+        impact = None
+        if operation in TARGET_OPERATIONS:
+            target_state, impact = self.manager.preview_target_operation(host, operation, validated.model_dump())
+        else:
+            target_state = self.manager.preview_write_precondition(host, operation, validated.model_dump())
         if target_state is not None and (not isinstance(target_state, str) or not re.fullmatch(r"[a-f0-9]{64}", target_state)):
             raise PolicyDenied("Invalid target precondition")
         payload = {
@@ -103,6 +108,9 @@ class ApprovalService:
             "preconditions": {"inventory_binding": target_binding(self.manager.config, host),
                               "target_state": target_state},
         }
+        if impact is not None:
+            # Computed by the target and covered by the target_state digest.
+            payload["preview"] = impact
         encoded = canonical(payload)
         checksum = digest(encoded)
         with self.state.transaction() as conn:

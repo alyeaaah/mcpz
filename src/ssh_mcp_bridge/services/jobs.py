@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
 from ssh_mcp_bridge.core.ssh_session import ExecutionCancelled, OutcomeUnknown, SshConnectionError
-from ssh_mcp_bridge.models.policy import PolicyDenied
+from ssh_mcp_bridge.models.policy import PolicyDenied, TargetDenied
 from ssh_mcp_bridge.services.approvals import canonical, validate_consumed_job
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import StateStore, actor_reference
@@ -47,8 +47,11 @@ class JobRunner:
             raise
 
     def _project(self, row):
-        return {key: row[key] for key in ("id", "host", "operation", "state", "exit_code",
-                                           "truncated", "cancel_requested")}
+        result = {key: row[key] for key in ("id", "host", "operation", "state", "exit_code",
+                                             "truncated", "cancel_requested")}
+        if row["result_json"] is not None:
+            result["result"] = json.loads(row["result_json"])
+        return result
 
     def submit(self, host: str, operation: str, args: dict, idempotency_key: str | None = None):
         subject = current_subject.get()
@@ -101,7 +104,7 @@ class JobRunner:
                                     (int(time.time()), job_id)).rowcount:
                     return
             self.state.audit(subject, host, "job", "attempt", job_id, job_id=job_id)
-            code, truncated = None, False
+            code, truncated, summary = None, False, None
             try:
                 if event.is_set():
                     outcome = "cancelled"
@@ -121,19 +124,23 @@ class JobRunner:
                     else:
                         result = self.manager.execute_operation(host, operation, args, cancel=event)
                     code, truncated = result["exit_code"], result["truncated"]
+                    summary = result.get("summary")
                     outcome = "succeeded" if code == 0 else "failed"
+            except TargetDenied as error:
+                outcome, summary = "failed", {"status": "denied", "reason": str(error)}
             except (PolicyDenied, SshConnectionError):
                 outcome = "failed"
             except ExecutionCancelled:
                 outcome = "cancelled"
-            except OutcomeUnknown:
-                outcome = "outcome_unknown"
+            except OutcomeUnknown as error:
+                outcome, summary = "outcome_unknown", getattr(error, "summary", None)
             except Exception:
                 # Conservative: never infer a remote failure if execution may have begun.
                 outcome = "outcome_unknown"
             with self.state.transaction() as conn:
-                conn.execute("UPDATE jobs SET state=?,exit_code=?,truncated=?,updated_at=? WHERE id=? AND state='running'",
-                             (outcome, code, int(truncated), int(time.time()), job_id))
+                conn.execute("UPDATE jobs SET state=?,exit_code=?,truncated=?,updated_at=?,result_json=? WHERE id=? AND state='running'",
+                             (outcome, code, int(truncated), int(time.time()),
+                              canonical(summary) if summary is not None else None, job_id))
             self.state.audit(subject, host, "job", "allowed" if outcome == "succeeded" else "failed",
                              job_id, job_id=job_id)
         finally:

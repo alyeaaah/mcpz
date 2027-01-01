@@ -138,10 +138,9 @@ def check_signature(message, signature):
             raise ValueError("Invalid approval proof")
 
 
-def read_proof():
+def read_proof(limit=2048):
     deadline = time.monotonic() + 3
     data = bytearray()
-    limit = 2048
     while len(data) <= limit:
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([0], [], [], remaining)[0]:
@@ -221,6 +220,46 @@ def apply_file(fields, job, expected):
     return result.returncode
 
 
+OPERATIONS = ["/usr/bin/python3", "-I", "/usr/local/libexec/mcpz/operations.py"]
+
+
+def read_operation(mode):
+    """Typed read-only query or plan; the child enforces the closed catalog."""
+    request = sys.stdin.buffer.read(16 * 1024 + 1)
+    if len(request) > 16 * 1024:
+        return 64
+    result = subprocess.run([*OPERATIONS, mode], input=request, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=100, env=ENV)
+    if len(result.stdout) > 32 * 1024:
+        return 65
+    sys.stdout.buffer.write(result.stdout)
+    return result.returncode
+
+
+def apply_operation(fields, job, expected):
+    """Runs only after signature, expiry, kill switch and single-use checks."""
+    request = json.dumps({"operation": fields[0], "args": decode_args(fields[1]),
+                          "expected": expected, "job": job}).encode()
+    # The child bounds each step. Outlive a dropped SSH channel so that a
+    # started change finishes or rolls back and records its outcome.
+    result = subprocess.run([*OPERATIONS, "apply"], input=request, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env=ENV, start_new_session=True)
+    if len(result.stdout) <= 32 * 1024:
+        try:
+            sys.stdout.buffer.write(result.stdout)
+            sys.stdout.buffer.flush()
+        except OSError:
+            pass
+    return result.returncode if result.returncode in {0, 65, 70, 76} else 76
+
+
+def decode_args(value):
+    args = json.loads(base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)))
+    if not isinstance(args, dict):
+        raise ValueError("Invalid operation arguments")
+    return args
+
+
 def main(argv):
     if os.geteuid() != 0:
         return 64
@@ -243,11 +282,13 @@ def main(argv):
             return read_file()
         if argv == ["stage-file"]:
             return stage_file()
-        if len(argv) != 1 or argv[0] not in {"restart", "key-enroll", "key-revoke", "file-write"}:
+        if argv in (["op-query"], ["op-plan"]):
+            return read_operation(argv[0][3:])
+        if len(argv) != 1 or argv[0] not in {"restart", "key-enroll", "key-revoke", "file-write", "op-apply"}:
             return 64
         operation = argv[0]
-        proof = read_proof()
-        field_count = {"restart": 0, "key-enroll": 1, "key-revoke": 2, "file-write": 2}[operation]
+        proof = read_proof(16 * 1024) if operation == "op-apply" else read_proof()
+        field_count = {"restart": 0, "key-enroll": 1, "key-revoke": 2, "file-write": 2, "op-apply": 2}[operation]
         if len(proof) != 4 + field_count:
             return 64
         expected, job, expiry = proof[:3]
@@ -258,6 +299,10 @@ def main(argv):
         if operation == "file-write" and (not re.fullmatch(r"[A-Za-z0-9_-]{1,1400}", fields[0])
                                            or not re.fullmatch(r"[a-f0-9]{64}", fields[1])):
             return 64
+        if operation == "op-apply":
+            if not re.fullmatch(r"[a-z]{2,16}\.[a-z_]{2,24}", fields[0]) or not re.fullmatch(r"[A-Za-z0-9_-]{2,14000}", fields[1]):
+                return 64
+            decode_args(fields[1])
         if (not re.fullmatch(r"[a-f0-9]{64}", expected) or not re.fullmatch(r"[a-f0-9]{32}", job)
                 or not re.fullmatch(r"[0-9]{10}", expiry) or not re.fullmatch(r"[a-f0-9]{128}", signature)):
             return 64
@@ -287,6 +332,11 @@ def main(argv):
                 os.fsync(directory)
             finally:
                 os.close(directory)
+            if operation == "op-apply":
+                try:
+                    return apply_operation(fields, job, expected)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return 76
             if operation != "restart":
                 if operation == "file-write":
                     try:

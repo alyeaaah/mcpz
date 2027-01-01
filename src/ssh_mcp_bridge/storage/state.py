@@ -44,7 +44,7 @@ SCHEMA = (
         created_at INTEGER NOT NULL, rotated_at INTEGER)""",
 )
 
-ACTIONS = frozenset({"list_hosts", "host_health", "system_inventory", "read_logs", "plan_operation", "plan_key_rotation", "plan_file_write", "execute_command", "get_working_directory", "stat_remote_path",
+ACTIONS = frozenset({"list_hosts", "host_health", "system_inventory", "read_logs", "plan_operation", "plan_key_rotation", "plan_file_write", "read_target", "plan_target", "execute_command", "get_working_directory", "stat_remote_path",
                      "list_remote_directory", "download_file", "upload_file",
                      "get_file_transfer_config", "close_session", "get_session_stats",
                      "policy", "job", "approval", "key"})
@@ -88,7 +88,7 @@ class StateStore:
                 for statement in SCHEMA:
                     conn.execute(statement)
                 conn.execute("PRAGMA user_version=1")
-            elif version not in {1, 2, 3}:
+            elif version not in {1, 2, 3, 4}:
                 raise ValueError("Unsupported security state schema")
             if version < 2:
                 conn.execute("ALTER TABLE jobs ADD COLUMN args_json TEXT NOT NULL DEFAULT '{}' ")
@@ -107,6 +107,10 @@ class StateStore:
                 conn.execute("""CREATE TRIGGER immutable_key_identity BEFORE UPDATE OF id,purpose,scope,fingerprint,public_key,created_at
                     ON key_metadata BEGIN SELECT RAISE(ABORT, 'immutable key identity'); END""")
                 conn.execute("PRAGMA user_version=3")
+            if version < 4:
+                # Bounded, redacted operation summary; never raw command output.
+                conn.execute("ALTER TABLE jobs ADD COLUMN result_json TEXT CHECK(result_json IS NULL OR length(result_json)<=65536)")
+                conn.execute("PRAGMA user_version=4")
 
     def _connect(self) -> sqlite3.Connection:
         _private_file(self.path)

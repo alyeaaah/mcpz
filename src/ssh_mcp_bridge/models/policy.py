@@ -8,9 +8,15 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from ssh_mcp_bridge.models.operations import TARGET_OPERATIONS, tool_name
+
 
 class PolicyDenied(ValueError):
     """Safe policy denial, never includes untrusted supplied data."""
+
+
+class TargetDenied(PolicyDenied):
+    """Refusal explained by the target helper with a fixed, non-sensitive reason."""
 
 
 class HealthArgs(BaseModel):
@@ -121,6 +127,11 @@ CATALOG = {
     "key.enroll": Operation("high", EnrollKeyArgs, frozenset({"operator"}), True),
     "key.revoke": Operation("high", RevokeKeyArgs, frozenset({"operator"}), True),
 }
+CATALOG.update({
+    name: Operation(spec.risk, spec.args,
+                    frozenset({"operator"} if spec.writes else {"viewer", "operator"}), True)
+    for name, spec in TARGET_OPERATIONS.items()
+})
 
 
 @dataclass(frozen=True)
@@ -183,6 +194,10 @@ class Policy:
             result.add("plan_file_write")
         if any(self.can_plan(subject, h.name, op) for h in self.config.hosts for op in ("key.enroll", "key.revoke")):
             result.add("plan_key_rotation")
+        for name, spec in TARGET_OPERATIONS.items():
+            allowed = self.can_plan if spec.writes else self.permits
+            if any(allowed(subject, h.name, name) for h in self.config.hosts):
+                result.add(tool_name(name))
         return result
 
     def authorize(self, subject: str | None, host: str, operation: str, args: dict) -> BaseModel:

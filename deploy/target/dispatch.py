@@ -24,6 +24,8 @@ def command_argv(command):
         return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "file-write"]
     if command in {"mcpz-key-enroll-v1", "mcpz-key-revoke-v1"}:
         return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "key-enroll" if command == "mcpz-key-enroll-v1" else "key-revoke"]
+    if command in {"mcpz-op-query-v1", "mcpz-op-plan-v1", "mcpz-op-apply-v1"}:
+        return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", command[5:-3]]
     if command == "mcpz-restart-v1":
         return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "restart"]
     raise ValueError("Operation denied")

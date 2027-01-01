@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "packages": ["nginx", "nginx-common", "certbot", "htop"],
+  "services": ["nginx.service", "docker.service"]
+}
