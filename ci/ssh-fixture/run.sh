@@ -12,10 +12,16 @@ cleanup() {
 trap cleanup EXIT
 ssh-keygen -q -t ed25519 -N '' -f "$work/client"
 ssh-keygen -q -t ed25519 -N '' -f "$work/wrong"
-docker build -t mcpz-ci-fixture:local ci/ssh-fixture
+ssh-keygen -q -t ed25519 -N '' -f "$work/privileged"
+openssl genpkey -algorithm ED25519 -out "$work/approval-signer.pem"
+chmod 0600 "$work/approval-signer.pem"
+openssl pkey -in "$work/approval-signer.pem" -pubout -out "$work/approval-public.pem"
+docker build -t mcpz-ci-fixture:local -f ci/ssh-fixture/Dockerfile .
 docker network create --internal "$network" >/dev/null
 docker run -d --name "$server" --network "$network" --network-alias fixture \
   --mount "type=bind,src=$work/client.pub,dst=/fixture/client.pub,readonly" \
+  --mount "type=bind,src=$work/privileged.pub,dst=/fixture/privileged.pub,readonly" \
+  --mount "type=bind,src=$work/approval-public.pem,dst=/fixture/approval-public.pem,readonly" \
   mcpz-ci-fixture:local >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$server" bash -c 'test -s /etc/ssh/ssh_host_ed25519_key.pub && (echo >/dev/tcp/127.0.0.1/22)' 2>/dev/null; then break; fi
@@ -31,3 +37,23 @@ docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$work,dst=/keys,readonly" \
   --mount "type=bind,src=$PWD/ci/ssh-fixture/smoke.py,dst=/tmp/smoke.py,readonly" \
   --entrypoint python mcpz-ci:local /tmp/smoke.py
+# Verify sudo itself is narrow even without relying on the forced SSH dispatcher.
+test "$(docker exec "$server" id -Gn mcpz-agent)" = mcpz-agent
+if docker exec "$server" runuser -u mcpz-agent -- sudo -n /bin/true; then
+  echo "Generic sudo unexpectedly allowed" >&2; exit 1
+fi
+if docker exec "$server" runuser -u mcpz-agent -- sudo -n /usr/local/libexec/mcpz/privileged state extra; then
+  echo "Unexpected sudo arguments allowed" >&2; exit 1
+fi
+docker exec "$server" runuser -u mcpz-agent -- sudo -n /usr/local/libexec/mcpz/privileged state | grep -Ex '[a-f0-9]{64}'
+# Real constrained target uses the same helper and sudo rules as documented.
+docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$work,dst=/keys,readonly" \
+  --mount "type=bind,src=$PWD/ci/ssh-fixture/privileged_smoke.py,dst=/tmp/privileged_smoke.py,readonly" \
+  --entrypoint python mcpz-ci:local /tmp/privileged_smoke.py
+test "$(docker exec "$server" cat /var/lib/mcpz-target/fixture-counter)" = 2
+docker exec "$server" rm /etc/ssh/authorized_keys/mcpz-agent
+docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$work,dst=/keys,readonly" \
+  --mount "type=bind,src=$PWD/ci/ssh-fixture/privileged_smoke.py,dst=/tmp/privileged_smoke.py,readonly" \
+  --entrypoint python mcpz-ci:local /tmp/privileged_smoke.py --revoked

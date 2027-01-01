@@ -30,14 +30,14 @@ execution.
 | Operation | Risk | Arguments | State |
 | --- | --- | --- | --- |
 | host.health | read | check: ssh or uptime | Enabled for viewer/operator grant |
-| service.restart | high | service: mcpz | Classified but disabled pending #9/#12 |
+| service.restart | high | service: mcpz | Opt-in only with independent approval and constrained target helper |
 
 Health checks run one of two fixed non-interactive commands and return
 only job metadata and exit status; no arbitrary stdout, shell
 fragment, path, or model-controlled flag crosses the execution boundary.
 Remote roles cannot escalate to privileged operations. A separate
 operator approval mechanism and independently constrained SSH account
-are still required for write operations, and the job worker reauthorizes policy before running any queued operation. Dashboard does not yet exist; do not enable it through alternate raw APIs.
+are required for write operations, and the job worker reauthorizes policy before running any queued operation. Dashboard does not yet exist; do not enable it through alternate raw APIs.
 
 Run the locked tests in `tests/test_policy.py`, `tests/test_mcp_tools.py`
 and `tests/test_http_security.py` for the grant matrix and transport /

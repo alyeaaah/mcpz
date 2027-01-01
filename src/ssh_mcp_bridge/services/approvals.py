@@ -26,7 +26,8 @@ def target_binding(config, host: str) -> str:
     # Persist a digest, not address, username, or private key path.
     return digest(canonical({"alias": enrolled.name, "destination": enrolled.host,
                              "port": enrolled.port, "user": enrolled.username,
-                             "key_path": enrolled.private_key_path, "pin": enrolled.host_key_fingerprint}))
+                             "key_path": enrolled.private_key_path, "pin": enrolled.host_key_fingerprint,
+                             "privileged_operations": enrolled.privileged_operations}))
 
 
 def _requester(config, actor_hash: str, host: str, operation: str) -> str:

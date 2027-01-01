@@ -1,0 +1,12 @@
+# Place after global configuration; end Match before any following global settings.
+Match User mcpz-agent
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+    ForceCommand /usr/local/libexec/mcpz/dispatch
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+    PermitTunnel no
+Match all

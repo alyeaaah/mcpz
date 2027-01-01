@@ -117,7 +117,7 @@ class JobRunner:
                         if payload is None or self.manager.preview_write_precondition(host, operation, args) != payload["preconditions"]["target_state"]:
                             raise PolicyDenied("Target precondition changed")
                         result = self.manager.execute_approved_operation(host, operation, args,
-                            preconditions=payload["preconditions"], cancel=event)
+                            preconditions=payload["preconditions"], state=self.state, job_id=job_id, cancel=event)
                     else:
                         result = self.manager.execute_operation(host, operation, args, cancel=event)
                     code, truncated = result["exit_code"], result["truncated"]
