@@ -29,6 +29,12 @@ class FakeService:
     def __init__(self, config: Config | None = None):
         self.session_manager = SimpleNamespace(config=config or Config())
 
+    def visible_tools(self, subject):
+        return {"list_hosts", "host_health"}
+
+    def host_health(self, host, check):
+        return {"host": host, "check": check, "healthy": True}
+
     def list_hosts(self):
         return []
 
@@ -510,7 +516,7 @@ def test_anonymous_rest_cannot_be_enabled():
 
 def test_mcp_preserves_expected_error_details_for_the_client():
     class FailingService(FakeService):
-        def execute_command(self, host, command):
+        def host_health(self, host, check):
             raise ValueError(f"Host not found: {host}")
 
     app = create_http_server(
@@ -522,8 +528,8 @@ def test_mcp_preserves_expected_error_details_for_the_client():
         {
             "method": "tools/call",
             "params": {
-                "name": "execute_command",
-                "arguments": {"host": "typo-host", "command": "uptime"},
+                "name": "host_health",
+                "arguments": {"host": "typo-host", "check": "uptime"},
             },
         }
     )
@@ -537,7 +543,7 @@ def test_mcp_preserves_expected_error_details_for_the_client():
 
 def test_mcp_masks_unexpected_tool_error_details_from_client():
     class FailingService(FakeService):
-        def execute_command(self, host, command):
+        def host_health(self, host, check):
             raise RuntimeError("sensitive-backend-error")
 
     app = create_http_server(
@@ -549,8 +555,8 @@ def test_mcp_masks_unexpected_tool_error_details_from_client():
         {
             "method": "tools/call",
             "params": {
-                "name": "execute_command",
-                "arguments": {"host": "test-host", "command": "secret-command"},
+                "name": "host_health",
+                "arguments": {"host": "test-host", "check": "ssh"},
             },
         }
     )
@@ -782,11 +788,53 @@ def test_real_service_audit_links_http_and_mcp_verified_subject(remote_oidc, tmp
         request["params"] = {"name": "list_hosts", "arguments": {}}
         assert client.post("/mcp", headers=mcp_headers(bearer), json=request).status_code == 200
         assert client.post("/api/v1/execute", headers=mcp_headers(bearer),
-                           json={"host": "not-enrolled", "command": "untrusted input"}).status_code == 404
+                           json={"host": "not-enrolled", "command": "untrusted input"}).status_code == 403
     rows = state.export_audit()
     assert len(rows) == 6
-    assert {row["actor"] for row in rows} == {actor_reference(claims["sub"])}
+    assert {row["actor"] for row in rows} == {actor_reference("oidc:" + claims["sub"])}
     assert sum(row["outcome"] == "allowed" for row in rows) == 2
     assert sum(row["outcome"] == "denied" for row in rows) == 1
     assert "untrusted input" not in state.path.read_bytes().decode("latin-1")
     assert bearer.encode() not in state.path.read_bytes()
+
+
+def test_actual_policy_filters_remote_tools_and_denies_legacy_routes(remote_oidc, tmp_path, monkeypatch):
+    from ssh_mcp_bridge.core.session_manager import SshSessionManager
+    from ssh_mcp_bridge.models.policy import Grant
+    from ssh_mcp_bridge.services.mcp_service import McpService
+    from ssh_mcp_bridge.storage.state import StateStore
+
+    server, key, claims = remote_oidc
+    hosts = [HostConfig(name=name, host="fixture.invalid", username="fixture",
+                        private_key_path="/private/" + name, host_key_fingerprint="SHA256:" + "A"*43)
+             for name in ("one", "two")]
+    manager = SshSessionManager(Config(hosts=hosts, grants=[
+        Grant("oidc:operator-a", "one", "viewer", ("host.health",))]))
+    calls = []
+    monkeypatch.setattr(manager, "_get_or_create_session", lambda alias: SimpleNamespace(
+        execute_command=lambda command: calls.append((alias, command)) or SimpleNamespace(exit_status=0)))
+    service = McpService(manager, StateStore(tmp_path / "state" / "state.db"))
+    bearer = jwt.encode(claims, key, algorithm="RS256")
+    other = jwt.encode({**claims, "sub": "operator-b"}, key, algorithm="RS256")
+    app = create_http_server(service, server)
+    with TestClient(app, base_url="https://mcp.example.com", client=("192.0.2.1", 1234)) as client:
+        allowed, denied = mcp_headers(bearer), mcp_headers(other)
+        assert client.get("/api/v1/hosts", headers=allowed).json() == [{"name": "one"}]
+        assert client.get("/api/v1/hosts", headers=denied).json() == []
+        assert "host_health" in client.post("/mcp", headers=allowed, json=mcp_tools_list_request()).text
+        assert "host_health" not in client.post("/mcp", headers=denied, json=mcp_tools_list_request()).text
+        assert client.post("/api/v1/host-health", headers=allowed, json={"host": "one"}).json()["healthy"]
+        assert client.post("/api/v1/host-health", headers=denied, json={"host": "one"}).status_code == 403
+        assert client.post("/api/v1/host-health", headers=allowed, json={"host": "two"}).status_code == 403
+        assert client.post("/api/v1/host-health", headers=allowed, json={"host": "one", "check": "ssh;id"}).status_code == 422
+        assert client.post("/api/v1/execute", headers=allowed, json={"host": "one", "command": "id"}).status_code == 403
+        assert client.post("/api/v1/download", headers=allowed, json={"host": "one", "remote_path": "/etc/shadow", "local_path": "/tmp/file"}).status_code == 403
+        req = mcp_tools_list_request()
+        req["method"] = "tools/call"
+        req["params"] = {"name": "host_health", "arguments": {"host": "one", "check": "ssh", "command": "id"}}
+        response = client.post("/mcp", headers=allowed, json=req)
+        assert "denied" in response.text
+        req["params"] = {"name": "host_health", "arguments": {"host": "one", "check": "uptime"}}
+        assert "healthy" in client.post("/mcp", headers=allowed, json=req).text
+        assert "denied" in client.post("/mcp", headers=denied, json=req).text
+    assert calls == [("one", "/bin/true"), ("one", "/usr/bin/uptime")]

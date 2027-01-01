@@ -3,29 +3,14 @@
 import logging
 import functools
 import uuid
-from typing import Any, Dict, List
+from typing import Dict, List
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
-from ssh_mcp_bridge.models.results import CommandResult
+from ssh_mcp_bridge.models.policy import PolicyDenied
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import StateStore
-from ssh_mcp_bridge.storage.redaction import redact
 
 logger = logging.getLogger(__name__)
-
-
-def _safe_result(value):
-    if isinstance(value, CommandResult):
-        # Arbitrary remote output cannot be proved secret-free. Typed operation
-        # output will be introduced by the policy and worker issues.
-        return value.model_copy(update={"output": "[untrusted output omitted]"})
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, dict):
-        return {key: _safe_result(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_safe_result(item) for item in value]
-    return value
 
 
 def audited(method):
@@ -41,12 +26,12 @@ def audited(method):
         self.state.audit(subject, safe_alias, method.__name__, "attempt", correlation)
         if alias is not None and host is None:
             self.state.audit(subject, None, method.__name__, "denied", correlation)
-            raise ValueError("Unknown host alias")
+            raise PolicyDenied("Operation denied by policy")
         try:
-            result = _safe_result(method(self, *args, **kwargs))
+            result = method(self, *args, **kwargs)
         except ValueError:
             self.state.audit(subject, safe_alias, method.__name__, "denied", correlation)
-            raise ValueError("Operation rejected") from None
+            raise PolicyDenied("Operation denied by policy") from None
         except Exception:
             self.state.audit(subject, safe_alias, method.__name__, "failed", correlation)
             raise RuntimeError("Operation failed") from None
@@ -67,136 +52,49 @@ class McpService:
         self.session_manager = session_manager
         self.state = state
 
+    def visible_tools(self, subject: str | None) -> set[str]:
+        return self.session_manager.policy.visible_tools(subject)
+
     @audited
     def list_hosts(self) -> List[Dict[str, str]]:
-        """List all configured SSH hosts.
-
-        Returns:
-            List of hosts with name and description
-        """
-        logger.debug("Listing all configured hosts")
-        return self.session_manager.list_hosts()
+        return [{"name": alias} for alias in self.session_manager.policy.visible_hosts(current_subject.get())]
 
     @audited
-    def execute_command(self, host: str, command: str) -> CommandResult:
-        """Execute command on specified host.
-
-        Args:
-            host: Host name
-            command: Command to execute
-
-        Returns:
-            Command execution result
-
-        Raises:
-            ValueError: If host not found
-        """
-        logger.info("Executing command on %s (length=%d)", host, len(command))
-        return self.session_manager.execute_command(host, command)
+    def host_health(self, host: str, check: str = "ssh") -> dict:
+        return self.session_manager.execute_operation(host, "host.health", {"check": check})
 
     @audited
-    def get_working_directory(self, host: str) -> Dict[str, str]:
-        """Get current working directory for host.
-
-        Args:
-            host: Host name
-
-        Returns:
-            Working directory information
-
-        Raises:
-            ValueError: If host not found
-        """
-        logger.debug(f"Getting working directory for {host}")
-        return self.session_manager.get_working_directory(host)
+    def execute_command(self, host: str, command: str):
+        raise PolicyDenied("Raw commands are disabled")
 
     @audited
-    def stat_remote_path(self, host: str, remote_path: str) -> Dict[str, Any]:
-        """Get metadata for a remote file or directory."""
-        logger.debug("Getting remote path metadata for %s", host)
-        return self.session_manager.stat_remote_path(host, remote_path)
+    def get_working_directory(self, host: str):
+        raise PolicyDenied("Shared shell is disabled")
 
     @audited
-    def list_remote_directory(
-        self, host: str, remote_path: str, limit: int = 200
-    ) -> Dict[str, Any]:
-        """List files in a remote directory."""
-        logger.debug("Listing remote directory for %s", host)
-        return self.session_manager.list_remote_directory(host, remote_path, limit)
+    def stat_remote_path(self, host: str, remote_path: str):
+        raise PolicyDenied("Raw SFTP is disabled")
 
     @audited
-    def download_file(
-        self,
-        host: str,
-        remote_path: str,
-        local_path: str,
-        overwrite: bool = False,
-    ) -> Dict[str, Any]:
-        """Download one file from a remote SSH host to the MCP server filesystem."""
-        logger.info("Downloading file from %s", host)
-        return self.session_manager.download_file(host, remote_path, local_path, overwrite)
+    def list_remote_directory(self, host: str, remote_path: str, limit: int = 200):
+        raise PolicyDenied("Raw SFTP is disabled")
 
     @audited
-    def upload_file(
-        self,
-        host: str,
-        local_path: str,
-        remote_path: str,
-        overwrite: bool = False,
-    ) -> Dict[str, Any]:
-        """Upload one file from the MCP server filesystem to a remote SSH host."""
-        logger.info("Uploading file to %s", host)
-        return self.session_manager.upload_file(host, local_path, remote_path, overwrite)
+    def download_file(self, host: str, remote_path: str, local_path: str, overwrite: bool = False):
+        raise PolicyDenied("Raw SFTP is disabled")
 
     @audited
-    def get_file_transfer_config(self) -> Dict[str, Any]:
-        """Return file-transfer limits and server-side path policy."""
-        security = self.session_manager.config.security
-        return {
-            "mode": "server-side",
-            "local_path_meaning": (
-                "Paths are local to the MCP server process. In STDIO mode this is the "
-                "client machine; in HTTP mode this is the remote MCP server host."
-            ),
-            "allowed_local_paths": security.allowed_local_paths,
-            "allowed_remote_write_paths": security.allowed_remote_write_paths,
-            "max_file_transfer_mb": security.max_file_transfer_mb,
-        }
+    def upload_file(self, host: str, local_path: str, remote_path: str, overwrite: bool = False):
+        raise PolicyDenied("Raw SFTP is disabled")
 
     @audited
-    def close_session(self, host: str) -> Dict[str, str]:
-        """Close SSH session for host.
-
-        Args:
-            host: Host name
-
-        Returns:
-            Session closure status
-        """
-        logger.info(f"Closing session for {host}")
-        return self.session_manager.close_session(host)
+    def get_file_transfer_config(self):
+        raise PolicyDenied("Raw SFTP is disabled")
 
     @audited
-    def get_session_stats(self) -> Dict[str, Any]:
-        """Get statistics about active sessions.
+    def close_session(self, host: str):
+        raise PolicyDenied("Raw session control is disabled")
 
-        Returns:
-            Session statistics
-        """
-        with self.session_manager.lock:
-            stats: Dict[str, Any] = {
-                "total_hosts": len(self.session_manager.config.hosts),
-                "active_host_connections": len(self.session_manager.sessions),
-                "total_sessions": sum(
-                    len(sessions) for sessions in self.session_manager.sessions.values()
-                ),
-                "hosts": {},
-            }
-
-            for host_name, sessions in self.session_manager.sessions.items():
-                stats["hosts"][host_name] = {
-                    "session_count": len(sessions),
-                    "connected": any(s.connected for s in sessions),
-                }
-
-            return stats
+    @audited
+    def get_session_stats(self):
+        raise PolicyDenied("Raw session control is disabled")

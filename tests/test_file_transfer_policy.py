@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
-from ssh_mcp_bridge.models.config import Config, HostConfig, SecurityConfig
+from ssh_mcp_bridge.models.config import Config, SecurityConfig
 
 
 class FakeSftp:
@@ -124,82 +124,14 @@ def test_sha256_file(tmp_path):
     )
 
 
-def test_sftp_stat_list_download_and_upload_round_trip(tmp_path, monkeypatch):
-    sftp = FakeSftp()
-    manager = SshSessionManager(
-        Config(
-            hosts=[HostConfig(name="remote", host="fixture.invalid", username="fixture", private_key_path="/private/remote-key", host_key_fingerprint="SHA256:" + "A" * 43)],
-            security=SecurityConfig(
-                allowed_local_paths=[str(tmp_path)],
-                allowed_remote_write_paths=["/uploads"],
-                max_file_transfer_mb=1,
-            ),
-        )
-    )
-    monkeypatch.setattr(
-        manager,
-        "_get_or_create_session",
-        lambda host: FakeSftpSession(sftp),
-    )
-
-    metadata = manager.stat_remote_path("remote", "/remote/source.txt")
-    listing = manager.list_remote_directory("remote", "/remote", limit=10)
-    download_path = tmp_path / "downloaded.txt"
-    downloaded = manager.download_file("remote", "/remote/source.txt", str(download_path))
-    upload_path = tmp_path / "upload.txt"
-    upload_path.write_bytes(b"uploaded")
-    uploaded = manager.upload_file("remote", str(upload_path), "/uploads/upload.txt")
-
-    assert metadata == {
-        "host": "remote",
-        "path": "/remote/source.txt",
-        "type": "file",
-        "size": 5,
-        "mode": "0o640",
-        "mtime": 2,
-        "success": True,
-    }
-    assert listing["entries"] == [
-        {
-            "name": "source.txt",
-            "path": "/remote/source.txt",
-            "type": "file",
-            "size": 5,
-            "mode": "0o640",
-            "mtime": 2,
-        }
-    ]
-    assert download_path.read_bytes() == b"hello"
-    assert downloaded["bytes"] == 5
-    assert downloaded["sha256"] == manager._sha256_file(download_path)
-    assert sftp.files["/uploads/upload.txt"] == b"uploaded"
-    assert uploaded["bytes"] == 8
-    assert uploaded["sha256"] == manager._sha256_file(upload_path)
-    assert sftp.closed == 4
-
-
-def test_sftp_transfer_refuses_implicit_overwrite(tmp_path, monkeypatch):
-    sftp = FakeSftp()
-    sftp.files["/uploads/existing.txt"] = b"existing"
-    manager = SshSessionManager(
-        Config(
-            hosts=[HostConfig(name="remote", host="fixture.invalid", username="fixture", private_key_path="/private/remote-key", host_key_fingerprint="SHA256:" + "A" * 43)],
-            security=SecurityConfig(
-                allowed_local_paths=[str(tmp_path)],
-                allowed_remote_write_paths=["/uploads"],
-            ),
-        )
-    )
-    monkeypatch.setattr(
-        manager,
-        "_get_or_create_session",
-        lambda host: FakeSftpSession(sftp),
-    )
-    existing_download = tmp_path / "existing.txt"
-    existing_download.write_bytes(b"local")
-
-    with pytest.raises(ValueError, match="Local file already exists"):
-        manager.download_file("remote", "/remote/source.txt", str(existing_download))
-
-    with pytest.raises(ValueError, match="Remote file already exists"):
-        manager.upload_file("remote", str(existing_download), "/uploads/existing.txt")
+@pytest.mark.parametrize("method,args", [
+    ("stat_remote_path", ("remote", "/remote/source.txt")),
+    ("list_remote_directory", ("remote", "/remote", 10)),
+    ("download_file", ("remote", "/remote/source.txt", "/tmp/dest")),
+    ("upload_file", ("remote", "/tmp/source", "/uploads/file")),
+])
+def test_raw_sftp_denied_before_session(method, args, monkeypatch):
+    manager = SshSessionManager(Config())
+    monkeypatch.setattr(manager, "_get_or_create_session", lambda *a: pytest.fail("SSH bypass"))
+    with pytest.raises(ValueError, match="Raw SFTP is disabled"):
+        getattr(manager, method)(*args)

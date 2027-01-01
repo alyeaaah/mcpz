@@ -3,7 +3,7 @@
 import ipaddress
 import logging
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastmcp.server.auth import MultiAuth, RemoteAuthProvider
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
-from pydantic import AnyHttpUrl, BaseModel
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict
 from starlette.responses import JSONResponse
 
 from ssh_mcp_bridge.api.identity import SubjectJWTVerifier, require_https_url
@@ -19,7 +19,8 @@ from ssh_mcp_bridge.api.mcp_server import create_mcp_server
 from ssh_mcp_bridge.api.rate_limiter import SlidingWindowRateLimiter
 from ssh_mcp_bridge.models.config import ServerConfig
 from ssh_mcp_bridge.services.mcp_service import McpService
-from ssh_mcp_bridge.storage.identity import current_subject
+from ssh_mcp_bridge.storage.identity import current_subject, verified_subject
+from ssh_mcp_bridge.models.policy import PolicyDenied
 from ssh_mcp_bridge.storage.redaction import redact
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,8 @@ security = HTTPBearer(auto_error=False)
 
 def _internal_server_error(operation: str, error: Exception) -> HTTPException:
     """Log non-sensitive failure metadata and return a generic HTTP error."""
+    if isinstance(error, PolicyDenied):
+        return HTTPException(status_code=403, detail="Operation denied by policy")
     logger.error("%s failed (%s)", operation, type(error).__name__)
     return HTTPException(status_code=500, detail="Internal server error")
 
@@ -329,7 +332,9 @@ def create_http_server(
             result = {"auth_type": "bearer", "client_id": access_token.client_id,
                       "subject": access_token.subject or access_token.client_id}
 
-        client_id = result.get("subject", "anonymous")
+        client_id = verified_subject(access_token) if fastmcp_auth is not None else None
+        if client_id is None:
+            raise HTTPException(status_code=401, detail="Verified identity required")
         if not rest_rate_limiter.allow(client_id):
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
@@ -369,27 +374,45 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Listing hosts", error) from None
 
-    @app.post("/api/v1/execute", dependencies=[Depends(verify_authentication)])
+    class HostHealthRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        host: str
+        check: Literal["ssh", "uptime"] = "ssh"
+
+    @app.post("/api/v1/host-health", dependencies=[Depends(verify_authentication)])
+    async def host_health(request: HostHealthRequest):
+        try:
+            return service.host_health(request.host, request.check)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
+        except Exception as error:
+            raise _internal_server_error("Host health", error) from None
+
+    @app.post("/api/v1/execute", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def execute_command(request: ExecuteCommandRequest):
         """Execute command on a specific host."""
         try:
             return service.execute_command(request.host, request.command)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except ValueError as e:
             raise HTTPException(status_code=404, detail=redact(str(e)))
         except Exception as error:
             raise _internal_server_error("Command execution", error) from None
 
-    @app.post("/api/v1/working-directory", dependencies=[Depends(verify_authentication)])
+    @app.post("/api/v1/working-directory", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def get_working_directory(request: GetWorkingDirectoryRequest):
         """Get current working directory for a host."""
         try:
             return service.get_working_directory(request.host)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except ValueError as e:
             raise HTTPException(status_code=404, detail=redact(str(e)))
         except Exception as error:
             raise _internal_server_error("Getting working directory", error) from None
 
-    @app.get("/api/v1/file-transfer-config", dependencies=[Depends(verify_authentication)])
+    @app.get("/api/v1/file-transfer-config", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def get_file_transfer_config():
         """Get file-transfer limits and path policy."""
         try:
@@ -397,11 +420,13 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Getting file-transfer config", error) from None
 
-    @app.post("/api/v1/remote/stat", dependencies=[Depends(verify_authentication)])
+    @app.post("/api/v1/remote/stat", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def stat_remote_path(request: RemotePathRequest):
         """Get metadata for a remote path."""
         try:
             return service.stat_remote_path(request.host, request.remote_path)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except ValueError as e:
             raise HTTPException(status_code=400, detail=redact(str(e)))
         except FileNotFoundError as e:
@@ -409,11 +434,13 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Reading remote path metadata", error) from None
 
-    @app.post("/api/v1/remote/list", dependencies=[Depends(verify_authentication)])
+    @app.post("/api/v1/remote/list", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def list_remote_directory(request: ListRemoteDirectoryRequest):
         """List a remote directory."""
         try:
             return service.list_remote_directory(request.host, request.remote_path, request.limit)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except ValueError as e:
             raise HTTPException(status_code=400, detail=redact(str(e)))
         except FileNotFoundError as e:
@@ -421,7 +448,7 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Listing remote directory", error) from None
 
-    @app.post("/api/v1/download", dependencies=[Depends(verify_authentication)])
+    @app.post("/api/v1/download", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def download_file(request: DownloadFileRequest):
         """Download a remote file to the MCP server filesystem."""
         try:
@@ -431,6 +458,8 @@ def create_http_server(
                 request.local_path,
                 request.overwrite,
             )
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except ValueError as e:
             raise HTTPException(status_code=400, detail=redact(str(e)))
         except FileNotFoundError as e:
@@ -438,7 +467,7 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Downloading file", error) from None
 
-    @app.post("/api/v1/upload", dependencies=[Depends(verify_authentication)])
+    @app.post("/api/v1/upload", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def upload_file(request: UploadFileRequest):
         """Upload a file from the MCP server filesystem to a remote host."""
         try:
@@ -448,6 +477,8 @@ def create_http_server(
                 request.remote_path,
                 request.overwrite,
             )
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except ValueError as e:
             raise HTTPException(status_code=400, detail=redact(str(e)))
         except FileNotFoundError as e:
@@ -455,7 +486,7 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Uploading file", error) from None
 
-    @app.post("/api/v1/close-session", dependencies=[Depends(verify_authentication)])
+    @app.post("/api/v1/close-session", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def close_session(request: CloseSessionRequest):
         """Close SSH session for a host."""
         try:
@@ -463,7 +494,7 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Closing session", error) from None
 
-    @app.get("/api/v1/stats", dependencies=[Depends(verify_authentication)])
+    @app.get("/api/v1/stats", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def get_stats():
         """Get session statistics."""
         try:

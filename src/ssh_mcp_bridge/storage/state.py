@@ -44,7 +44,7 @@ SCHEMA = (
         created_at INTEGER NOT NULL, rotated_at INTEGER)""",
 )
 
-ACTIONS = frozenset({"list_hosts", "execute_command", "get_working_directory", "stat_remote_path",
+ACTIONS = frozenset({"list_hosts", "host_health", "execute_command", "get_working_directory", "stat_remote_path",
                      "list_remote_directory", "download_file", "upload_file",
                      "get_file_transfer_config", "close_session", "get_session_stats",
                      "policy", "job", "approval", "key"})

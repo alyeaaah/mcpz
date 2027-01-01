@@ -8,11 +8,12 @@ import threading
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Dict, List
 
 from ssh_mcp_bridge.core.ssh_session import SshSession, fingerprint, load_private_key
 from ssh_mcp_bridge.models.config import Config
-from ssh_mcp_bridge.models.results import CommandResult
+from ssh_mcp_bridge.models.policy import HealthArgs, Policy, PolicyDenied
+from ssh_mcp_bridge.storage.identity import current_subject
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,7 @@ class SshSessionManager:
 
     def __init__(self, config: Config):
         self.config = config
+        self.policy = Policy(config)
         self.sessions: Dict[str, List[SshSession]] = defaultdict(list)
         self.lock = threading.RLock()
         self.cleanup_thread = None
@@ -29,6 +31,8 @@ class SshSessionManager:
 
     def start(self):
         """Start session manager and cleanup thread."""
+        if any(host.execution_mode != "exec" for host in self.config.hosts):
+            raise ValueError("Shared shell sessions are disabled")
         # Verify separate credential material before accepting any requests.
         try:
             keys = [fingerprint(load_private_key(host.private_key_path)) for host in self.config.hosts]
@@ -63,180 +67,39 @@ class SshSessionManager:
         """List all configured hosts."""
         return [{"name": host.name} for host in self.config.hosts]
 
-    def execute_command(self, host_name: str, command: str) -> CommandResult:
-        """Execute command on host."""
-        host_config = self.config.get_host(host_name)
-        if not host_config:
-            raise ValueError("Unknown host alias")
+    def execute_operation(self, host: str, operation: str, args: dict) -> dict:
+        """The only supported execution entry; re-authorize at SSH boundary."""
+        validated = self.policy.authorize(current_subject.get(), host, operation, args)
+        if operation != "host.health" or not isinstance(validated, HealthArgs):
+            raise PolicyDenied("Operation denied by policy")
+        config = self.config.get_host(host)
+        if config is None or config.execution_mode != "exec":
+            raise PolicyDenied("Operation denied by policy")
+        # No interpolation of user data into shell or argv.
+        command = {"ssh": "/bin/true", "uptime": "/usr/bin/uptime"}[validated.check]
+        result = self._get_or_create_session(host).execute_command(command)
+        return {"host": host, "check": validated.check, "healthy": result.exit_status == 0}
 
-        session = self._get_or_create_session(host_name)
-        result = session.execute_command(command)
-        return result
+    def execute_command(self, *args, **kwargs):
+        raise PolicyDenied("Raw commands are disabled")
 
-    def get_working_directory(self, host_name: str) -> Dict[str, str]:
-        """Get working directory for host."""
-        host_config = self.config.get_host(host_name)
-        if not host_config:
-            raise ValueError("Unknown host alias")
+    def get_working_directory(self, *args, **kwargs):
+        raise PolicyDenied("Shared shell operations are disabled")
 
-        session = self._get_or_create_session(host_name)
-        pwd = session.get_working_directory()
+    def stat_remote_path(self, *args, **kwargs):
+        raise PolicyDenied("Raw SFTP is disabled")
 
-        return {"host": host_name, "working_directory": pwd}
+    def list_remote_directory(self, *args, **kwargs):
+        raise PolicyDenied("Raw SFTP is disabled")
 
-    def stat_remote_path(self, host_name: str, remote_path: str) -> Dict[str, Any]:
-        """Return metadata for a remote path."""
-        self._require_host(host_name)
-        session = self._get_or_create_session(host_name)
-        sftp = session.open_sftp()
-        try:
-            normalized_path = self._normalize_remote_path(sftp, remote_path)
-            attrs = sftp.stat(normalized_path)
-            return {
-                "host": host_name,
-                "path": normalized_path,
-                "type": self._file_type(attrs.st_mode),
-                "size": attrs.st_size,
-                "mode": oct(attrs.st_mode & 0o777),
-                "mtime": attrs.st_mtime,
-                "success": True,
-            }
-        finally:
-            sftp.close()
+    def download_file(self, *args, **kwargs):
+        raise PolicyDenied("Raw SFTP is disabled")
 
-    def list_remote_directory(
-        self, host_name: str, remote_path: str, limit: int = 200
-    ) -> Dict[str, Any]:
-        """List entries in a remote directory."""
-        self._require_host(host_name)
-        if limit < 1:
-            raise ValueError("limit must be greater than 0")
+    def upload_file(self, *args, **kwargs):
+        raise PolicyDenied("Raw SFTP is disabled")
 
-        session = self._get_or_create_session(host_name)
-        sftp = session.open_sftp()
-        try:
-            normalized_path = self._normalize_remote_path(sftp, remote_path)
-            entries = []
-            for attrs in sftp.listdir_attr(normalized_path)[:limit]:
-                entries.append(
-                    {
-                        "name": attrs.filename,
-                        "path": posixpath.join(normalized_path, attrs.filename),
-                        "type": self._file_type(attrs.st_mode),
-                        "size": attrs.st_size,
-                        "mode": oct(attrs.st_mode & 0o777),
-                        "mtime": attrs.st_mtime,
-                    }
-                )
-
-            return {
-                "host": host_name,
-                "path": normalized_path,
-                "entries": entries,
-                "count": len(entries),
-                "limit": limit,
-                "success": True,
-            }
-        finally:
-            sftp.close()
-
-    def download_file(
-        self,
-        host_name: str,
-        remote_path: str,
-        local_path: str,
-        overwrite: bool = False,
-    ) -> Dict[str, Any]:
-        """Download one file from a remote host using SFTP."""
-        self._require_host(host_name)
-        local_target = self._resolve_local_target(local_path)
-
-        session = self._get_or_create_session(host_name)
-        sftp = session.open_sftp()
-        try:
-            normalized_remote = self._normalize_remote_path(sftp, remote_path)
-            attrs = sftp.stat(normalized_remote)
-            if stat.S_ISDIR(attrs.st_mode):
-                raise ValueError(f"Remote path is a directory: {normalized_remote}")
-            self._check_transfer_size(attrs.st_size)
-
-            if local_target.exists() and local_target.is_dir():
-                local_target = local_target / posixpath.basename(normalized_remote)
-            local_target = self._validate_local_path(local_target)
-            if local_target.exists() and not overwrite:
-                raise ValueError(f"Local file already exists: {local_target}")
-
-            local_target.parent.mkdir(parents=True, exist_ok=True)
-            sftp.get(normalized_remote, str(local_target))
-            sha256 = self._sha256_file(local_target)
-
-            return {
-                "host": host_name,
-                "remote_path": normalized_remote,
-                "local_path": str(local_target),
-                "bytes": local_target.stat().st_size,
-                "sha256": sha256,
-                "success": True,
-            }
-        finally:
-            sftp.close()
-
-    def upload_file(
-        self,
-        host_name: str,
-        local_path: str,
-        remote_path: str,
-        overwrite: bool = False,
-    ) -> Dict[str, Any]:
-        """Upload one local file to a remote host using SFTP."""
-        self._require_host(host_name)
-        local_source = self._validate_local_path(Path(local_path).expanduser())
-        if not local_source.is_file():
-            raise ValueError(f"Local path is not a file: {local_source}")
-        self._check_transfer_size(local_source.stat().st_size)
-
-        session = self._get_or_create_session(host_name)
-        sftp = session.open_sftp()
-        try:
-            normalized_remote = self._resolve_remote_upload_target(
-                sftp, remote_path, local_source.name
-            )
-            self._validate_remote_write_path(sftp, normalized_remote)
-
-            try:
-                existing_attrs = sftp.stat(normalized_remote)
-                if stat.S_ISDIR(existing_attrs.st_mode):
-                    normalized_remote = posixpath.join(normalized_remote, local_source.name)
-                elif not overwrite:
-                    raise ValueError(f"Remote file already exists: {normalized_remote}")
-            except FileNotFoundError:
-                pass
-
-            sftp.put(str(local_source), normalized_remote)
-            attrs = sftp.stat(normalized_remote)
-
-            return {
-                "host": host_name,
-                "local_path": str(local_source),
-                "remote_path": normalized_remote,
-                "bytes": attrs.st_size,
-                "sha256": self._sha256_file(local_source),
-                "success": True,
-            }
-        finally:
-            sftp.close()
-
-    def close_session(self, host_name: str) -> Dict[str, str]:
-        """Close session for host."""
-        with self.lock:
-            if host_name in self.sessions:
-                sessions = self.sessions[host_name]
-                for session in sessions:
-                    session.close()
-                del self.sessions[host_name]
-                return {"host": host_name, "message": "Session closed successfully"}
-            else:
-                return {"host": host_name, "message": "No active session found"}
+    def close_session(self, *args, **kwargs):
+        raise PolicyDenied("Raw session control is disabled")
 
     def _require_host(self, host_name: str):
         """Raise if host is not configured."""

@@ -1,10 +1,8 @@
 """Command result shape, status, and MCP serialization tests."""
 
-import asyncio
 import re
 from types import SimpleNamespace
 
-from ssh_mcp_bridge.api.mcp_server import create_mcp_server
 from ssh_mcp_bridge.core.ssh_session import SshSession
 from ssh_mcp_bridge.models.results import CommandResult
 from ssh_mcp_bridge.services.mcp_service import McpService
@@ -139,60 +137,19 @@ def test_working_directory_reads_typed_command_result():
     assert session.get_working_directory() == "/srv/application"
 
 
-def test_service_logs_command_metadata_without_command_text(caplog, tmp_path):
-    secret_command = "deploy --token service-secret"  # pragma: allowlist secret (synthetic example or test fixture)
-
+def test_service_rejects_raw_command_without_logging_or_ssh(caplog, tmp_path):
     from types import SimpleNamespace
+    from ssh_mcp_bridge.models.policy import PolicyDenied
     from ssh_mcp_bridge.storage.identity import current_subject
     from ssh_mcp_bridge.storage.state import StateStore
+    import pytest
 
-    class FakeManager:
-        config = SimpleNamespace(get_host=lambda host: SimpleNamespace(name=host))
-
-        def execute_command(self, host: str, command: str):
-            return CommandResult(host=host, output="done", success=True, exit_status=0)
-
+    secret_command = "deploy --token service-secret"  # pragma: allowlist secret (synthetic example or test fixture)
+    manager = SimpleNamespace(config=SimpleNamespace(get_host=lambda host: SimpleNamespace(name=host)))
     reset = current_subject.set("verified-test")
     try:
-        with caplog.at_level("INFO"):
-            result = McpService(FakeManager(), StateStore(tmp_path / "private" / "state.db")).execute_command("test-host", secret_command)
+        with caplog.at_level("INFO"), pytest.raises(PolicyDenied):
+            McpService(manager, StateStore(tmp_path / "private" / "state.db")).execute_command("test-host", secret_command)
     finally:
         current_subject.reset(reset)
-    assert result.output == "[untrusted output omitted]"
-
-    assert result.success is True
-    assert "length=29" in caplog.text
     assert secret_command not in caplog.text
-
-
-class FakeMcpService:
-    """Service that supplies a typed command result to FastMCP."""
-
-    def execute_command(self, host: str, command: str):
-        return CommandResult(host=host, output="done", success=True, exit_status=0)
-
-    def __getattr__(self, name):
-        return lambda *args, **kwargs: {}
-
-
-def test_fastmcp_exposes_typed_schema_and_compact_compatible_content():
-    mcp = create_mcp_server(FakeMcpService())
-    tool = next(tool for tool in asyncio.run(mcp.list_tools()) if tool.name == "execute_command")
-
-    assert set(tool.output_schema["properties"]) == {
-        "host",
-        "output",
-        "success",
-        "exit_status",
-    }
-
-    result = asyncio.run(
-        mcp.call_tool(
-            "execute_command",
-            {"host": "test-host", "command": "deploy --token super-secret"},
-        )
-    )
-
-    assert "command" not in result.structured_content
-    assert "super-secret" not in result.content[0].text
-    assert result.structured_content["exit_status"] == 0
