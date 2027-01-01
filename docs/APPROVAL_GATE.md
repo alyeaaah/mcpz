@@ -40,8 +40,9 @@ token, exact trusted Origin, X-CSRF-Token header and JSON body
 `{"digest":"<reviewed digest>","decision":"approve"}` (or reject).
 The approval-only token is not accepted by the MCP audience; a
 multi-audience token cannot approve. These endpoints are not MCP tools
-or in the model-facing OpenAPI. Full operator UI/login integration
-is later scope; do not pass an operator token to an AI client.
+or in the model-facing OpenAPI. People normally use the
+[operator dashboard](DASHBOARD.md) instead of these routes; never pass an
+operator token to an AI client.
 
 Inside one SQLite transaction: check plan hash, subject, host, current
 grants, expiry, capacity and write gate; insert one consumed approval,

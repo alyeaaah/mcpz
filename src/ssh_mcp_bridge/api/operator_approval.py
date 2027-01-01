@@ -47,10 +47,27 @@ class CsrfTokens:
             return False
 
 
-def register_operator_approval(app, service, server_config):
+class OperatorGate:
+    """Verifies human operator tokens for both the JSON routes and the dashboard."""
+
+    def __init__(self, verifier, audience):
+        self.verifier, self.audience, self.csrf = verifier, audience, CsrfTokens()
+
+    async def verify(self, token: str) -> tuple[str, float]:
+        """Return the verified subject and token expiry, or raise."""
+        access = await self.verifier.verify_token(token)
+        if access is None or access.claims.get("aud") not in (self.audience, [self.audience]):
+            raise ValueError("Operator token rejected")
+        subject = verified_subject(access)
+        if not subject or not subject.startswith("oidc:"):
+            raise ValueError("Operator token rejected")
+        return subject, float(access.claims["exp"])
+
+
+def register_operator_approval(app, service, server_config) -> OperatorGate | None:
     cfg = service.session_manager.config.security
     if cfg.approval_audience is None and cfg.approval_origin is None:
-        return
+        return None
     oauth = server_config.oauth
     if (not oauth or not oauth.enabled or not oauth.jwks_uri or not oauth.issuer
             or oauth.provider != "jwt" or not cfg.approval_audience
@@ -65,7 +82,8 @@ def register_operator_approval(app, service, server_config):
     verifier = SubjectJWTVerifier(jwks_uri=oauth.jwks_uri, issuer=oauth.issuer,
                                   audience=cfg.approval_audience, algorithm="RS256",
                                   required_scopes=["mcpz:approve"], ssrf_safe=True)
-    csrf = CsrfTokens()
+    gate = OperatorGate(verifier, cfg.approval_audience)
+    csrf = gate.csrf
     limiter = SlidingWindowRateLimiter(max_requests=server_config.rate_limit_per_minute)
     bearer = HTTPBearer(auto_error=False)
 
@@ -73,15 +91,7 @@ def register_operator_approval(app, service, server_config):
         if request.url.scheme != "https" or credential is None:
             raise HTTPException(status_code=401, detail="Operator authentication required")
         try:
-            access = await verifier.verify_token(credential.credentials)
-            if access is None:
-                raise ValueError
-            audience = access.claims.get("aud")
-            if audience not in (cfg.approval_audience, [cfg.approval_audience]):
-                raise ValueError
-            subject = verified_subject(access)
-            if not subject or not subject.startswith("oidc:"):
-                raise ValueError
+            subject, _ = await gate.verify(credential.credentials)
         except Exception:
             raise HTTPException(status_code=401, detail="Operator authentication required") from None
         if not limiter.allow(subject):
@@ -110,3 +120,5 @@ def register_operator_approval(app, service, server_config):
         except PolicyDenied:
             service.state.audit(subject, None, "approval", "denied", str(uuid.uuid4()))
             raise HTTPException(status_code=403, detail="Decision denied") from None
+
+    return gate

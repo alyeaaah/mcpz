@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse
 
 from ssh_mcp_bridge.api.identity import SubjectJWTVerifier, require_https_url
 from ssh_mcp_bridge.api.mcp_server import create_mcp_server
+from ssh_mcp_bridge.api.dashboard import register_dashboard
 from ssh_mcp_bridge.api.operator_approval import register_operator_approval
 from ssh_mcp_bridge.api.rate_limiter import SlidingWindowRateLimiter
 from ssh_mcp_bridge.models.config import ServerConfig
@@ -298,7 +299,11 @@ def create_http_server(
             }:
                 return JSONResponse({"detail": "Untrusted host"}, status_code=421)
         origins = request.headers.getlist("origin")
-        if origins and (len(origins) != 1 or origins[0] not in server_config.cors_origins):
+        trusted = list(server_config.cors_origins)
+        approval_origin = service.session_manager.config.security.approval_origin
+        if approval_origin and request.url.path.startswith(("/dashboard", "/operator/")):
+            trusted.append(approval_origin)  # Same-origin forms; the routes check it again with CSRF.
+        if origins and (len(origins) != 1 or origins[0] not in trusted):
             return JSONResponse({"detail": "Untrusted origin"}, status_code=403)
         return await call_next(request)
 
@@ -491,7 +496,8 @@ def create_http_server(
     async def plan_target(request: TargetOperationRequest):
         return await asyncio.to_thread(target_operation, service.plan_target, request)
 
-    register_operator_approval(app, service, server_config)
+    gate = register_operator_approval(app, service, server_config)
+    register_dashboard(app, service, gate, server_config.rate_limit_per_minute)
 
     @app.get("/api/v1/jobs/{job_id}", dependencies=[Depends(verify_authentication)])
     async def job_status(job_id: str):

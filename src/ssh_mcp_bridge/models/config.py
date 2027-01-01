@@ -145,6 +145,28 @@ class SessionConfig:
 
 
 @dataclass
+class DashboardConfig:
+    """Browser login for human approvers through the operator's identity provider."""
+
+    client_id: str
+    authorization_endpoint: str
+    token_endpoint: str
+    client_secret_path: str | None = field(default=None, repr=False)
+    audience_parameter: str = "audience"
+    session_minutes: int = 30
+
+    def __post_init__(self):
+        if not all(isinstance(v, str) and v for v in (self.client_id, self.authorization_endpoint, self.token_endpoint)):
+            raise ValueError("Dashboard requires client_id, authorization_endpoint and token_endpoint")
+        if self.client_secret_path is not None and not Path(self.client_secret_path).is_absolute():
+            raise ValueError("Dashboard client_secret_path must be absolute")
+        if self.audience_parameter not in {"audience", "resource", "none"}:
+            raise ValueError("Dashboard audience_parameter must be audience, resource or none")
+        if type(self.session_minutes) is not int or not 5 <= self.session_minutes <= 480:
+            raise ValueError("Dashboard session_minutes must be between 5 and 480")
+
+
+@dataclass
 class SecurityConfig:
     """Security controls for command and file-transfer operations."""
 
@@ -154,12 +176,15 @@ class SecurityConfig:
     writes_enabled: bool = False
     approval_audience: str | None = None
     approval_origin: str | None = None
+    dashboard: DashboardConfig | None = None
     approval_signing_key_path: str | None = field(default=None, repr=False)
     state_path: str = field(default_factory=lambda: os.getenv("MCPZ_STATE_PATH", "~/.local/share/mcpz/state.db"))
 
     def __post_init__(self):
         """Expand local allowlist paths."""
         self.allowed_local_paths = [os.path.expanduser(path) for path in self.allowed_local_paths]
+        if isinstance(self.dashboard, dict):
+            self.dashboard = DashboardConfig(**self.dashboard)
         if type(self.writes_enabled) is not bool:
             raise ValueError("writes_enabled must be boolean")
         if type(self.max_file_transfer_mb) is not int or not 1 <= self.max_file_transfer_mb <= 100:
