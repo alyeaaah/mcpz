@@ -137,6 +137,28 @@ class DockerCreateArgs(Args):
     health_timeout: int = Field(default=60, ge=5, le=300)
 
 
+Project = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,49}$")]
+Revision = Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
+
+
+class ProjectArgs(Args):
+    project: Project
+
+
+class ComposeReleaseArgs(Args):
+    """revision is required for projects deployed from a repository, and refused otherwise."""
+
+    project: Project
+    revision: Revision | None = None
+
+
+class ComposeLogsArgs(Args):
+    project: Project
+    service: Project
+    lines: int = Field(default=100, ge=1, le=200)
+    since_minutes: int = Field(default=60, ge=1, le=10080)
+
+
 @dataclass(frozen=True)
 class TargetOperation:
     risk: Literal["read", "write", "high"]
@@ -179,6 +201,16 @@ TARGET_OPERATIONS: dict[str, TargetOperation] = {
         "high", DockerContainerArgs, "Plan start, stop, restart or removal of one in-scope container.", 200),
     "docker.create": TargetOperation(
         "high", DockerCreateArgs, "Plan one new hardened container from an image already on the target.", 450),
+    "compose.status": TargetOperation("read", ProjectArgs, "Show the release and containers of one approved Compose project."),
+    "compose.validate": TargetOperation(
+        "read", ComposeReleaseArgs, "Validate a project's Compose file against the target rules without deploying."),
+    "compose.logs": TargetOperation("read", ComposeLogsArgs, "Read bounded recent logs of one Compose service."),
+    "compose.deploy": TargetOperation(
+        "high", ComposeReleaseArgs, "Plan deployment of one Compose project with automatic rollback if unhealthy.", 1800),
+    "compose.rollback": TargetOperation(
+        "high", ProjectArgs, "Plan return to the project's previous healthy release.", 1200),
+    "compose.down": TargetOperation(
+        "high", ProjectArgs, "Plan removal of a project's containers and networks; volumes are kept.", 300),
 }
 
 

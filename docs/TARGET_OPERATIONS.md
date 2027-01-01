@@ -148,3 +148,52 @@ is removed.
 
 `docker.container` starts, stops, restarts or removes one in-scope container.
 Removal requires it to be stopped and keeps named volumes.
+
+## Compose projects (#23)
+
+Each project is an entry under `projects` in the target policy:
+
+```json
+"projects": {
+  "app": {
+    "directory": "/srv/app",
+    "file": "compose.yaml",
+    "environment_file": "/etc/mcpz/env/app.env",
+    "health_timeout": 90
+  }
+}
+```
+
+Use either `directory` or `repository` (see Git deployment). The target needs
+the `python3-yaml` package.
+
+`compose.validate` checks a file without deploying. `compose.deploy` parses the
+file once, validates it against a closed schema and renders a hardened JSON
+release. Docker Compose only ever reads that release, never the original file.
+
+Differences from ordinary Compose files:
+
+- Images are pinned by digest from approved repositories, or built from a plain
+  relative directory under the image rules above.
+- Only named volumes declared in the file. No host paths, external volumes,
+  driver options, secrets, configs, `env_file`, `extends`, `include`, anchors,
+  labels, profiles or host namespaces.
+- Ports are `host:container`, within `docker.ports`, and always bind to
+  `127.0.0.1`. Put Nginx in front for public access.
+- `command`, `entrypoint` and health checks are lists. Only `environment` values
+  may use `${NAME}`, and the name must exist in the root-only environment file.
+  Values that look like secrets must use such a reference.
+- Every service gets dropped capabilities, no-new-privileges, process, memory
+  and CPU limits, and log rotation.
+
+A release is accepted only when every service is running, healthy where it
+defines a health check, and unchanged for five seconds. Otherwise the previous
+release is restored and the job is `failed` with `rolled_back_to`. If the
+restore is also unhealthy, the job is `outcome_unknown` and needs manual
+recovery. The first release has nothing to return to, so its containers are
+removed.
+
+`compose.rollback` returns to the previous healthy release. `compose.down`
+removes containers and networks. Neither deletes volumes. Database changes made
+by a release are not reverted. Five releases are kept under
+`/var/lib/mcpz-target/compose/`.

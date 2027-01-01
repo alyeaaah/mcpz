@@ -201,7 +201,64 @@ def check_containers():
     print("docker lifecycle: build, hardened create, health rollback, restart, stop and remove passed")
 
 
-SUITES = [check_reads, check_resources, check_containers]
+def check_compose():
+    """#23"""
+    name, root = PREFIX + "app", common.STATE / "project"
+    root.mkdir()
+    secret = common.STATE / "app.env"
+    secret.write_text("DB_PASSWORD=synthetic-value\n")
+    secret.chmod(0o600)
+    (root / "web").mkdir()
+    (root / "web" / "Dockerfile").write_text(f"FROM {BASE}\nCOPY index.html /site/index.html\nWORKDIR /site\n")
+    set_policy(projects={name: {"directory": str(root), "environment_file": str(secret), "health_timeout": 20}})
+
+    def write(version, healthy=True):
+        (root / "web" / "index.html").write_text(version)
+        probe = f"import urllib.request as u; assert u.urlopen('http://127.0.0.1:8000').read() == b'{version if healthy else 'never'}'"
+        (root / "compose.yaml").write_text(json.dumps({"services": {
+            "web": {"build": "web", "command": ["python", "-c", SERVER], "ports": ["28081:8000"], "user": 1000,
+                    "environment": {"DB_PASSWORD": "${DB_PASSWORD}"}, "volumes": ["data:/data"],
+                    "healthcheck": {"test": ["CMD", "python", "-c", probe], "interval": "1s", "retries": 3}},
+            "worker": {"image": BASE, "command": ["sleep", "300"], "depends_on": {"web": {"condition": "service_healthy"}}},
+        }, "volumes": {"data": None}}))
+
+    def served():
+        with urllib.request.urlopen("http://127.0.0.1:28081/", timeout=5) as response:
+            return response.read().decode()
+    try:
+        write("one")
+        preview, _ = apply("compose.deploy", project=name, revision=None)
+        assert preview["rollback_to"] is None and "synthetic-value" not in json.dumps(preview)
+        assert served() == "one" and "DB_PASSWORD=synthetic-value" in cli("exec", f"{name}-web-1", "env")
+        write("two")
+        apply("compose.deploy", project=name, revision=None)
+        assert served() == "two"
+        write("three", healthy=False)
+        _, outcome = apply("compose.deploy", expect=70, project=name, revision=None)
+        assert outcome["result"]["rolled_back_to"] and served() == "two", outcome
+        # No health check, exits repeatedly: must not be mistaken for a healthy release.
+        document = json.loads((root / "compose.yaml").read_text())
+        document["services"] = {"web": {**document["services"]["web"], "command": ["sh", "-c", "sleep 1; exit 1"]}}
+        del document["services"]["web"]["healthcheck"]
+        (root / "compose.yaml").write_text(json.dumps(document))
+        apply("compose.deploy", expect=70, project=name, revision=None)
+        assert served() == "two"
+        apply("compose.rollback", project=name)
+        assert served() == "one"
+        assert len(read("compose.status", project=name)["containers"]) == 2
+        assert read("compose.logs", project=name, service="web", lines=10, since_minutes=5)["lines"]
+        plan_denied("docker.volume", action="remove", name=f"{name}_data")
+        apply("compose.down", project=name)
+        assert f"{name}_data" in cli("volume", "ls", "-q").split() and read("compose.status", project=name)["containers"] == []
+        plan_denied("compose.deploy", project="other", revision=None)
+    finally:
+        cli("compose", "--project-name", name, "down", "--volumes", ok=False)
+        for image in cli("image", "ls", "-q", "--filter", f"reference=mcpz.local/{name}/*").split():
+            cli("image", "rm", "-f", image, ok=False)
+    print("compose: deploy, upgrade, unhealthy auto-rollback, explicit rollback and volume-safe down passed")
+
+
+SUITES = [check_reads, check_resources, check_containers, check_compose]
 
 
 def cleanup():
