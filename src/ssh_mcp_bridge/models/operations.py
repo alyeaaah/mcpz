@@ -159,6 +159,34 @@ class ComposeLogsArgs(Args):
     since_minutes: int = Field(default=60, ge=1, le=10080)
 
 
+Domain = Annotated[str, Field(
+    max_length=253, pattern=r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$")]
+
+
+class SiteConfig(Args):
+    domain: Domain
+    upstream: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{0,252}:[0-9]{2,5}$", description="host:port approved on the target")
+    websocket: bool = False
+    tls: bool = False
+    max_body_mb: int = Field(default=10, ge=1, le=1024)
+    health_path: str | None = Field(
+        default=None, pattern=r"^/[A-Za-z0-9._~/-]{0,200}$", description="Path that must answer below 400 after reload")
+
+
+class NginxSiteArgs(Args):
+    """put creates or replaces a site and enables it; enable and disable take no config."""
+
+    action: Literal["put", "enable", "disable"]
+    site: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    config: SiteConfig | None = None
+
+    @model_validator(mode="after")
+    def config_matches_action(self):
+        if (self.config is not None) != (self.action == "put"):
+            raise ValueError("config is required only for put")
+        return self
+
+
 @dataclass(frozen=True)
 class TargetOperation:
     risk: Literal["read", "write", "high"]
@@ -211,6 +239,9 @@ TARGET_OPERATIONS: dict[str, TargetOperation] = {
         "high", ProjectArgs, "Plan return to the project's previous healthy release.", 1200),
     "compose.down": TargetOperation(
         "high", ProjectArgs, "Plan removal of a project's containers and networks; volumes are kept.", 300),
+    "nginx.sites": TargetOperation("read", NoArgs, "List Nginx sites managed by MCPZ and the overall configuration state."),
+    "nginx.site": TargetOperation(
+        "high", NginxSiteArgs, "Plan one reverse-proxy site change with its full diff and automatic restore.", 200),
 }
 
 

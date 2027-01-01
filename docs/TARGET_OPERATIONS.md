@@ -197,3 +197,26 @@ removed.
 removes containers and networks. Neither deletes volumes. Database changes made
 by a release are not reverted. Five releases are kept under
 `/var/lib/mcpz-target/compose/`.
+
+## Nginx sites (#16)
+
+Install Nginx with `packages.change` and start it with `services.change`. The
+`nginx` policy section lists the allowed domains (exact, or `*.example.com` for
+one extra label) and upstreams (`host:port` or `host:first-last`).
+
+`nginx.sites` lists MCPZ-managed sites and whether the whole configuration is
+valid. `nginx.site` puts, enables or disables one site. The plan shows the
+complete diff; there is no free-form configuration input.
+
+MCPZ writes only `/etc/nginx/sites-available/mcpz-<site>.conf` and its link. It
+refuses a file it did not create, a domain another enabled site serves, a
+missing certificate, and any change while the existing configuration is already
+invalid. Certificate keys never appear in a plan, only their paths.
+
+An apply runs `nginx -t`, reloads, and waits until the exact new revision is
+the one answering locally on `/.well-known/mcpz-site`. Reloads return before old
+workers stop, so a successful reload alone is not evidence. If `health_path` is
+set, it must then answer below 400. Any failure restores the previous state and
+reports `failed`; if the restore cannot be confirmed, the job is
+`outcome_unknown`. Without `health_path`, success says nothing about the
+application behind the proxy.

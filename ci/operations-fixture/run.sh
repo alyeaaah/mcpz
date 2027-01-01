@@ -28,11 +28,19 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 printf 'fixture %s\n' "$(docker exec "$name" cat /etc/ssh/ssh_host_ed25519_key.pub)" > "$work/known_hosts"
-export MCPZ_FIXTURE="$name"
+# A tiny upstream application and one pre-existing site that MCPZ must leave alone.
+docker exec -d "$name" python3 -c "import http.server as h
+class App(h.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path != '/broken' else 500); self.end_headers(); self.wfile.write(b'app ' + self.headers['Host'].encode())
+h.ThreadingHTTPServer(('127.0.0.1', 8080), App).serve_forever()"
+docker exec "$name" sh -c 'printf "server { listen 80; server_name taken.example.test; return 200 untouched; }\n" > /etc/nginx/sites-available/existing; ln -s /etc/nginx/sites-available/existing /etc/nginx/sites-enabled/existing; find /etc/nginx -type f ! -name "mcpz-*" -exec sha256sum {} + | sort > /tmp/nginx-before'
 smoke() {
   docker run --rm --network "$name" --user "$(id -u):$(id -g)" -e PYTHONPATH=/app/src:/fixture \
     --mount "type=bind,src=$work,dst=/keys,readonly" \
     --mount "type=bind,src=$PWD/ci/operations-fixture,dst=/fixture,readonly" \
     --entrypoint python mcpz-ci:local "/fixture/smoke_$1.py"
 }
-for suite in ${*:-system docker_install}; do smoke "$suite"; done
+for suite in ${*:-system docker_install nginx}; do smoke "$suite"; done
+docker exec "$name" sh -c 'find /etc/nginx -type f ! -name "mcpz-*" -exec sha256sum {} + | sort | diff /tmp/nginx-before -' \
+  && echo "Operations fixture: unrelated Nginx files are byte-identical"

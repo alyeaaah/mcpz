@@ -2,6 +2,10 @@
   "version": 1,
   "packages": ["nginx", "nginx-common", "certbot", "htop"],
   "services": ["nginx.service", "docker.service"],
+  "nginx": {
+    "domains": ["app.example.com", "*.apps.example.com"],
+    "upstreams": ["127.0.0.1:8000-8999"]
+  },
   "docker_engine": {
     "versions": {
       "containerd.io": "REVIEWED-VERSION",
