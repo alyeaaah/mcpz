@@ -71,3 +71,71 @@ def test_volume_is_kept_when_backup_fails(target, monkeypatch):
             change.mountpoint({**item, **change_item})
     with pytest.raises(common.Denied, match="protected"):
         operations.build_plan("docker.volume", {"action": "remove", "name": "keep"})
+
+
+NGINX = "docker.io/library/nginx:1" + DIGEST
+
+
+@pytest.mark.parametrize("text", [
+    "FROM nginx:latest", "FROM $BASE", "FROM --platform=x " + NGINX, "ARG X=evil\nFROM ${X}", "",
+    "# syntax=evil/frontend\nFROM " + NGINX, "#escape=`\nFROM " + NGINX,
+    f"FROM {NGINX}\nADD https://evil.example/x /x", f"FROM {NGINX}\nONBUILD RUN id",
+    f"FROM {NGINX}\nCOPY --from=evil.example/x /a /b", f"FROM {NGINX}\nCOPY \\\n--from=evil.example/x /a /b",
+    f"FROM {NGINX}\nRUN --mount=type=bind,from=evil.example/x id", f"FROM {NGINX}\nRUN --security=insecure id",
+    f"FROM {NGINX}\nRUN cat <<EOF\nx\nEOF", f"FROM {NGINX}\nRUN a \\\n\nFROM evil", f"FROM {NGINX}\nRUN a \\",
+    f"from {NGINX}\nfrom evil"])
+def test_dockerfile_subset_rejects_hidden_or_unpinned_inputs(target, text):
+    operations, common, _ = target
+    with pytest.raises(common.Denied):
+        operations.ops_docker_run.check_dockerfile(text)
+
+
+def test_dockerfile_subset_accepts_multistage(target):
+    text = f"FROM {NGINX} AS build\n# note\nRUN make \\\n  && make install\nFROM scratch\nCOPY --from=build --chown=1:1 /a /b\nCOPY --from=0 /a /c\n"
+    assert target[0].ops_docker_run.check_dockerfile(text) == [NGINX]
+
+
+def test_build_context_rejects_links_and_detects_change(target, tmp_path):
+    operations, common, _ = target
+    runner, root = operations.ops_docker_run, tmp_path.resolve() / "context"
+    root.mkdir()
+    (root / "file").write_text("one")
+    first = runner.tree_digest(root, tmp_path / "copy")
+    assert (tmp_path / "copy" / "file").read_text() == "one"
+    (root / "file").write_text("two")
+    assert runner.tree_digest(root) != first
+    (root / "link").symlink_to("/etc/passwd")
+    with pytest.raises(common.Denied, match="symbolic"):
+        runner.tree_digest(root)
+
+
+@pytest.mark.parametrize("change", [
+    {"ports": [{"host": 22, "container": 22}]}, {"ports": [{"host": 9999, "container": 80}]},
+    {"volumes": [{"name": "/etc", "target": "/x", "read_only": False}]},
+    {"volumes": [{"name": "data", "target": "/var/run/docker.sock", "read_only": False}]},
+    {"volumes": [{"name": "data", "target": "/a/../../etc", "read_only": False}]},
+    {"capabilities": ["SYS_ADMIN"]}, {"memory_mb": 999999}, {"image": "docker.io/library/nginx:latest"},
+    {"image": "ghcr.io/other/app" + DIGEST}, {"network": "host; id"}, {"user": "root"}, {"privileged": True},
+    {"name": "--privileged"}, {"command": ["a\nb"]}])
+def test_unsafe_container_parameters_never_reach_docker(target, monkeypatch, change):
+    operations, common, _ = target
+    runner = operations.ops_docker_run
+    monkeypatch.setattr(runner, "exists", lambda *a: False)
+    monkeypatch.setattr(runner, "scoped", lambda kind, name: {"Id": name})
+    args = {"name": "web", "image": NGINX, "command": [], "environment_file": None, "network": None,
+            "ports": [{"host": 8000, "container": 80}], "volumes": [], "memory_mb": 64, "cpus": 1, "read_only": True,
+            "user": None, "capabilities": [], "health_timeout": 5}
+    assert operations.build_plan("docker.create", args)[0]["published_on"] == "127.0.0.1"
+    with pytest.raises(common.Denied):
+        operations.build_plan("docker.create", {**args, **change})
+
+
+def test_environment_file_exposes_names_only(target, tmp_path):
+    operations, common, _ = target
+    path = tmp_path.resolve() / "app.env"
+    path.write_text("# note\nDB_PASSWORD=synthetic\n")
+    path.chmod(0o600)
+    assert operations.ops_docker_run.read_environment(path)[1] == ["DB_PASSWORD"]
+    path.chmod(0o640)
+    with pytest.raises(common.Denied):
+        operations.ops_docker_run.read_environment(path)

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -142,7 +143,65 @@ def check_resources():
     print("docker resources: lifecycle, in-use/protected/unowned refusal, backup and exact cleanup passed")
 
 
-SUITES = [check_reads, check_resources]
+SERVER = "import http.server as h; h.ThreadingHTTPServer(('', 8000), h.SimpleHTTPRequestHandler).serve_forever()"
+
+
+def write_context(name, body):
+    path = common.STATE / name
+    path.mkdir(exist_ok=True)
+    (path / "Dockerfile").write_text(body)
+    return {"path": str(path), "dockerfile": "Dockerfile"}
+
+
+def container_args(**overrides):
+    return {"name": PREFIX + "-app", "image": BASE, "command": ["python", "-c", SERVER], "environment_file": None,
+            "network": None, "ports": [{"host": 28080, "container": 8000}], "volumes": [], "memory_mb": 64, "cpus": 1,
+            "read_only": True, "user": "1000", "capabilities": [], "health_timeout": 15, **overrides}
+
+
+def check_containers():
+    """#22"""
+    tag = f"mcpz.local/{PREFIX}:one"
+    health = 'HEALTHCHECK --interval=1s --retries=2 CMD ["python", "-c", "%s"]\n'
+    good = write_context("good", f"FROM {BASE}\nWORKDIR /site\n" + health % "import urllib.request as u; u.urlopen('http://127.0.0.1:8000')")
+    bad = write_context("bad", f"FROM {BASE}\n" + health % "raise SystemExit(1)")
+    evil = write_context("evil", "FROM docker.io/library/alpine:latest\n")
+    set_policy()
+    base_policy = json.loads((common.CONFIG / "operations.json").read_text())["docker"]
+    set_policy(docker={**base_policy, "build_contexts": {"good": good, "bad": bad, "evil": evil}})
+    assert apply("docker.image", action="pull", reference=BASE, tag=None)[0]["no_changes"]
+    plan_denied("docker.image", action="pull", reference="docker.io/library/python:3.12-slim", tag=None)
+    plan_denied("docker.image", action="build", reference="evil", tag=tag)
+    _, outcome = apply("docker.image", action="build", reference="good", tag=tag)
+    image = outcome["result"]["image_id"]
+    unhealthy = apply("docker.image", action="build", reference="bad", tag=tag.replace("one", "bad"))[1]["result"]["image_id"]
+    try:
+        _, outcome = apply("docker.create", **container_args(image=image))
+        assert outcome["result"]["health"] == "healthy"
+        with urllib.request.urlopen("http://127.0.0.1:28080/", timeout=5) as response:
+            assert response.status == 200
+        item = json.loads(cli("inspect", PREFIX + "-app"))[0]["HostConfig"]
+        assert item["CapDrop"] == ["ALL"] and not item["Privileged"] and item["Memory"] == 64 * 1024 * 1024
+        assert item["PortBindings"]["8000/tcp"][0]["HostIp"] == "127.0.0.1" and not item["Binds"]
+        plan_denied("docker.create", **container_args(image=image))
+        assert "used by" in plan_denied("docker.image", action="remove", reference=tag, tag=None)
+        failing = container_args(name=PREFIX + "-bad", image=unhealthy, ports=[])
+        _, outcome = apply("docker.create", expect=70, **failing)
+        assert "removed" in outcome["reason"] and PREFIX + "-bad" not in cli("ps", "-a", "--format", "{{.Names}}").split()
+        apply("docker.container", name=PREFIX + "-app", action="restart")
+        plan_denied("docker.container", name=PREFIX + "-app", action="remove")
+        plan_denied("docker.container", name=PREFIX + "-foreign", action="stop")
+        apply("docker.container", name=PREFIX + "-app", action="stop")
+        apply("docker.container", name=PREFIX + "-app", action="remove")
+        apply("docker.image", action="tag", reference=tag, tag=tag.replace("one", "two"))
+        for suffix in ("one", "two", "bad"):
+            apply("docker.image", action="remove", reference=tag.replace("one", suffix), tag=None)
+    finally:
+        cli("image", "rm", "-f", *(tag.replace("one", s) for s in ("one", "two", "bad")), ok=False)
+    print("docker lifecycle: build, hardened create, health rollback, restart, stop and remove passed")
+
+
+SUITES = [check_reads, check_resources, check_containers]
 
 
 def cleanup():

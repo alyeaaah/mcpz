@@ -117,3 +117,34 @@ Restore a volume as root, with its containers stopped:
 `tar --numeric-owner --xattrs --acls -C /var/lib/docker/volumes/NAME/_data -xf ARCHIVE`.
 
 Compose-owned networks and volumes are changed only through their project.
+
+## Images and containers (#22)
+
+`docker.image` actions:
+
+- `pull`: a reference pinned by `@sha256:` whose repository matches a
+  `docker.registries` prefix. Names are always fully qualified, for example
+  `docker.io/library/nginx`.
+- `build`: a context named in `docker.build_contexts`
+  (`{"name": {"path": "/srv/app", "dockerfile": "Dockerfile"}}`), tagged
+  `mcpz.local/<name>:<tag>`. The whole context is hashed in the plan, copied
+  to a private directory and built from that copy.
+- `tag` and `remove`: in-scope images only. An image used by any container, or
+  an existing tag, is refused.
+
+Dockerfiles must use a strict subset: pinned approved base images, no parser
+directives, heredocs, `ADD`, `ONBUILD`, `RUN --` options or build arguments in
+`FROM`. Build steps have no network unless the policy sets
+`docker.build_network` to `default`.
+
+`docker.create` starts one container from an image already on the target. Host
+mounts, host namespaces, devices, privileged mode and socket access cannot be
+expressed in its arguments. It always drops all capabilities (six common ones
+can be added back), sets no-new-privileges, a process limit, memory and CPU
+limits and log rotation, and publishes ports only on `127.0.0.1` within
+`docker.ports`. Secrets come from a root-only file named in `docker.env_files`;
+only variable names appear in the plan. A container that does not become healthy
+is removed.
+
+`docker.container` starts, stops, restarts or removes one in-scope container.
+Removal requires it to be stopped and keeps named volumes.

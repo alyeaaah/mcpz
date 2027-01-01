@@ -35,7 +35,8 @@ def projects():
 
 def settings():
     data = policy("docker", {})
-    allowed = {"registries", "ports", "protected_volumes", "max_memory_mb", "build_contexts", "max_backup_mb"}
+    allowed = {"registries", "ports", "protected_volumes", "max_memory_mb", "build_contexts", "max_backup_mb",
+               "build_network", "env_files"}
     if not set(data) <= allowed:
         raise Denied("invalid operations policy")
     return data

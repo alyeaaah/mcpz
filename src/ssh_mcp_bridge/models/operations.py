@@ -84,6 +84,59 @@ class DockerCleanupArgs(Args):
     kind: Literal["container", "image", "network"]
 
 
+LocalTag = Annotated[str, Field(
+    pattern=r"^mcpz\.local/[a-z0-9][a-z0-9_-]{0,49}(/[a-z0-9][a-z0-9_-]{0,49})?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")]
+
+
+class DockerImageArgs(Args):
+    """pull: digest-pinned reference. build: approved context name. tag/remove: existing image."""
+
+    action: Literal["pull", "build", "tag", "remove"]
+    reference: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]{0,511}$")
+    tag: LocalTag | None = None
+
+    @model_validator(mode="after")
+    def tag_matches_action(self):
+        if (self.tag is not None) != (self.action in {"build", "tag"}):
+            raise ValueError("tag is required only for build and tag")
+        return self
+
+
+class DockerContainerArgs(Args):
+    name: Resource
+    action: Literal["start", "stop", "restart", "remove"]
+
+
+class PublishedPort(Args):
+    host: int = Field(ge=1024, le=65535)
+    container: int = Field(ge=1, le=65535)
+
+
+class NamedVolume(Args):
+    name: Resource
+    target: str = Field(pattern=r"^(/[A-Za-z0-9_][A-Za-z0-9_.-]*){1,10}$")
+    read_only: bool = False
+
+
+class DockerCreateArgs(Args):
+    """Host mounts, host namespaces, devices and privileged mode cannot be expressed."""
+
+    name: Resource
+    image: str = Field(pattern=r"^([a-z0-9][a-zA-Z0-9_.:/-]{0,400}@)?sha256:[a-f0-9]{64}$")
+    command: list[Annotated[str, Field(min_length=1, max_length=1024)]] = Field(default_factory=list, max_length=50)
+    environment_file: Resource | None = None
+    network: Resource | None = None
+    ports: list[PublishedPort] = Field(default_factory=list, max_length=10)
+    volumes: list[NamedVolume] = Field(default_factory=list, max_length=10)
+    memory_mb: int = Field(default=256, ge=16, le=65536)
+    cpus: int = Field(default=1, ge=1, le=8)
+    read_only: bool = True
+    user: str | None = Field(default=None, pattern=r"^[0-9]{1,6}(:[0-9]{1,6})?$")
+    capabilities: list[Literal["CHOWN", "DAC_OVERRIDE", "FOWNER", "NET_BIND_SERVICE", "SETGID", "SETUID"]] = Field(
+        default_factory=list, max_length=6)
+    health_timeout: int = Field(default=60, ge=5, le=300)
+
+
 @dataclass(frozen=True)
 class TargetOperation:
     risk: Literal["read", "write", "high"]
@@ -120,6 +173,12 @@ TARGET_OPERATIONS: dict[str, TargetOperation] = {
         "high", DockerVolumeArgs, "Plan creation, or backup and permanent removal, of one managed unused volume.", 1000),
     "docker.cleanup": TargetOperation(
         "high", DockerCleanupArgs, "Plan removal of an exact list of unused managed containers, untagged images or networks.", 900),
+    "docker.image": TargetOperation(
+        "high", DockerImageArgs, "Plan pull, build, tag or removal of one image under the target's registry policy.", 900),
+    "docker.container": TargetOperation(
+        "high", DockerContainerArgs, "Plan start, stop, restart or removal of one in-scope container.", 200),
+    "docker.create": TargetOperation(
+        "high", DockerCreateArgs, "Plan one new hardened container from an image already on the target.", 450),
 }
 
 
