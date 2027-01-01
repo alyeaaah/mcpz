@@ -72,7 +72,7 @@ def make_session(mode: str) -> SshSession:
 
 
 def test_exec_result_omits_command_and_always_includes_exit_status(caplog):
-    secret_command = "deploy --token super-secret"
+    secret_command = "deploy --token super-secret"  # pragma: allowlist secret (synthetic example or test fixture)
     session = make_session("exec")
     session.client = FakeExecClient("done", "", 0)
 
@@ -100,7 +100,7 @@ def test_exec_failure_merges_stderr_and_reports_nonzero_status():
 
 
 def test_shell_result_reports_real_nonzero_exit_status_without_command(caplog):
-    secret_command = "deploy --token super-secret"
+    secret_command = "deploy --token super-secret"  # pragma: allowlist secret (synthetic test fixture)
     session = make_session("shell")
     session.shell_channel = FakeShellChannel("permission denied", 7)
 
@@ -140,7 +140,7 @@ def test_working_directory_reads_typed_command_result():
 
 
 def test_service_logs_command_metadata_without_command_text(caplog):
-    secret_command = "deploy --token service-secret"
+    secret_command = "deploy --token service-secret"  # pragma: allowlist secret (synthetic example or test fixture)
 
     class FakeManager:
         def execute_command(self, host: str, command: str):

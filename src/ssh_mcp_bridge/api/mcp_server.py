@@ -2,7 +2,6 @@
 
 import functools
 import logging
-from typing import Optional
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError

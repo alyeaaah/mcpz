@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastmcp.server.auth import MultiAuth, RemoteAuthProvider
 from fastmcp.server.auth.providers.jwt import JWTVerifier, StaticTokenVerifier
-from pydantic import BaseModel
+from pydantic import AnyHttpUrl, BaseModel
 
 from ssh_mcp_bridge.api.mcp_server import create_mcp_server
 from ssh_mcp_bridge.api.rate_limiter import SlidingWindowRateLimiter
@@ -103,7 +103,7 @@ def create_fastmcp_auth(server_config: ServerConfig):
         return None
 
     static_verifier = None
-    if use_api_key:
+    if use_api_key and server_config.api_key is not None:
         static_verifier = StaticTokenVerifier(
             tokens={
                 server_config.api_key: {
@@ -118,8 +118,10 @@ def create_fastmcp_auth(server_config: ServerConfig):
             "for production deployments"
         )
 
-    oidc_provider = None
-    if use_oidc:
+    from fastmcp.server.auth.providers.auth0 import Auth0Provider
+
+    oidc_provider: RemoteAuthProvider | Auth0Provider | None = None
+    if use_oidc and oauth is not None:
         if not oauth.issuer or not oauth.audience:
             raise ValueError("OAuth requires issuer and audience")
 
@@ -137,14 +139,12 @@ def create_fastmcp_auth(server_config: ServerConfig):
             )
             oidc_provider = RemoteAuthProvider(
                 token_verifier=jwt_verifier,
-                authorization_servers=[oauth.issuer],
+                authorization_servers=[AnyHttpUrl(oauth.issuer)],
                 base_url=oauth.base_url,
                 scopes_supported=oauth.required_scopes or None,
                 resource_name="MCPZ",
             )
         else:
-            from fastmcp.server.auth.providers.auth0 import Auth0Provider
-
             client_id = os.environ.get("AUTH0_CLIENT_ID")
             client_secret = os.environ.get("AUTH0_CLIENT_SECRET")
             if not client_id or not client_secret or not oauth.base_url:

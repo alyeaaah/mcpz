@@ -301,7 +301,7 @@ hosts:
   - name: password-server
     host: "example.com"
     username: "user"
-    password: "secret-password"
+    password: "secret-password"  # pragma: allowlist secret (synthetic example or test fixture)
 ```
 
 **Security Warning**: Avoid storing passwords in configuration files. Use SSH keys instead.

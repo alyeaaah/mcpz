@@ -119,7 +119,7 @@ def test_sha256_file(tmp_path):
     manager = SshSessionManager(Config())
 
     assert (
-        manager._sha256_file(Path(path)) == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e730"
+        manager._sha256_file(Path(path)) == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e730"  # pragma: allowlist secret (synthetic example or test fixture)
         "43362938b9824"
     )
 

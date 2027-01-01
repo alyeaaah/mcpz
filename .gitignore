@@ -79,3 +79,9 @@ docker-compose.override.yml
 Thumbs.db
 .Spotlight-V100
 .Trashes
+
+# Developer tool caches
+.mypy_cache/
+.ruff_cache/
+
+.venv-locked/

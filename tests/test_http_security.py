@@ -87,7 +87,7 @@ def test_server_defaults_to_loopback(monkeypatch):
 
 
 def test_api_key_uses_fastmcp_token_verifier():
-    auth = create_fastmcp_auth(ServerConfig(auth_mode="api_key", api_key="test-secret"))
+    auth = create_fastmcp_auth(ServerConfig(auth_mode="api_key", api_key="test-secret"))  # pragma: allowlist secret (synthetic test fixture)
 
     assert isinstance(auth, StaticTokenVerifier)
     assert asyncio.run(auth.verify_token("test-secret")) is not None
@@ -254,7 +254,7 @@ def test_auto_mode_combines_api_key_and_jwt_verifiers():
     auth = create_fastmcp_auth(
         ServerConfig(
             auth_mode="auto",
-            api_key="test-secret",
+            api_key="test-secret",  # pragma: allowlist secret (synthetic example or test fixture)
             oauth=OAuthConfig(
                 enabled=True,
                 provider="jwt",
@@ -305,7 +305,7 @@ def test_auth0_provider_uses_framework_configuration(monkeypatch):
     assert captured == {
         "config_url": "https://tenant.auth0.com/.well-known/openid-configuration",
         "client_id": "client-id",
-        "client_secret": "client-secret",
+        "client_secret": "client-secret",  # pragma: allowlist secret (synthetic example or test fixture)
         "audience": "ssh-api",
         "base_url": "https://mcp.example.com",
         "required_scopes": ["mcp:execute"],
@@ -344,7 +344,7 @@ def test_non_loopback_anonymous_http_is_rejected():
 
 
 def test_non_loopback_requires_explicit_allowed_hosts():
-    config = ServerConfig(host="0.0.0.0", auth_mode="api_key", api_key="test-secret")
+    config = ServerConfig(host="0.0.0.0", auth_mode="api_key", api_key="test-secret")  # pragma: allowlist secret (synthetic test fixture)
 
     with pytest.raises(ValueError, match="allowed_hosts"):
         create_http_server(FakeService(), config)
@@ -357,7 +357,7 @@ def test_remote_wildcard_host_and_origin_are_rejected():
             ServerConfig(
                 host="0.0.0.0",
                 auth_mode="api_key",
-                api_key="test-secret",
+                api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
                 allowed_hosts=["*"],
             ),
         )
@@ -384,7 +384,7 @@ def test_anonymous_http_is_local_unless_remote_risk_is_explicitly_accepted():
             ServerConfig(
                 host="0.0.0.0",
                 auth_mode="api_key",
-                api_key="test-secret",
+                api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
                 allowed_hosts=["mcp.example.com"],
                 cors_origins=["*"],
             ),
@@ -393,7 +393,7 @@ def test_anonymous_http_is_local_unless_remote_risk_is_explicitly_accepted():
 
 def test_http_rejects_shared_shell_sessions_by_default():
     app_config = Config(hosts=[HostConfig(name="shell-host", execution_mode="shell")])
-    server_config = ServerConfig(auth_mode="api_key", api_key="test-secret")
+    server_config = ServerConfig(auth_mode="api_key", api_key="test-secret")  # pragma: allowlist secret (synthetic test fixture)
 
     with pytest.raises(ValueError, match="shared shell sessions"):
         create_http_server(FakeService(app_config), server_config)
@@ -406,7 +406,7 @@ def test_explicit_single_principal_shell_opt_in_is_accepted():
         FakeService(app_config),
         ServerConfig(
             auth_mode="api_key",
-            api_key="test-secret",
+            api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
             allow_shared_shell_sessions=True,
         ),
     )
@@ -417,7 +417,7 @@ def test_explicit_single_principal_shell_opt_in_is_accepted():
 def test_mcp_endpoint_requires_configured_api_key():
     app = create_http_server(
         FakeService(),
-        ServerConfig(auth_mode="api_key", api_key="test-secret"),
+        ServerConfig(auth_mode="api_key", api_key="test-secret"),  # pragma: allowlist secret (synthetic test fixture)
     )
     headers = mcp_headers()
 
@@ -453,7 +453,7 @@ def test_mcp_endpoint_rejects_untrusted_browser_origin():
         FakeService(),
         ServerConfig(
             auth_mode="api_key",
-            api_key="test-secret",
+            api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
             cors_origins=["https://trusted.example"],
         ),
     )
@@ -474,7 +474,7 @@ def test_mcp_endpoint_rejects_untrusted_host_and_accepts_trusted_origin():
         ServerConfig(
             host="0.0.0.0",
             auth_mode="api_key",
-            api_key="test-secret",
+            api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
             allowed_hosts=["mcp.example.com"],
             cors_origins=["https://trusted.example"],
         ),
@@ -501,7 +501,7 @@ def test_rate_limit_is_applied_per_authenticated_client():
         FakeService(),
         ServerConfig(
             auth_mode="api_key",
-            api_key="test-secret",
+            api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
             rate_limit_per_minute=1,
         ),
     )
@@ -522,7 +522,7 @@ def test_rest_rate_limit_is_applied_per_authenticated_client():
         FakeService(),
         ServerConfig(
             auth_mode="api_key",
-            api_key="test-secret",
+            api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
             rate_limit_per_minute=1,
         ),
     )
@@ -558,7 +558,7 @@ def test_mcp_preserves_expected_error_details_for_the_client():
 
     app = create_http_server(
         FailingService(),
-        ServerConfig(auth_mode="api_key", api_key="test-secret"),
+        ServerConfig(auth_mode="api_key", api_key="test-secret"),  # pragma: allowlist secret (synthetic test fixture)
     )
     request = mcp_tools_list_request()
     request.update(
@@ -585,7 +585,7 @@ def test_mcp_masks_unexpected_tool_error_details_from_client():
 
     app = create_http_server(
         FailingService(),
-        ServerConfig(auth_mode="api_key", api_key="test-secret"),
+        ServerConfig(auth_mode="api_key", api_key="test-secret"),  # pragma: allowlist secret (synthetic test fixture)
     )
     request = mcp_tools_list_request()
     request.update(
@@ -614,7 +614,7 @@ def test_rest_masks_unexpected_error_details_from_client_and_logs(caplog):
 
     app = create_http_server(
         FailingService(),
-        ServerConfig(auth_mode="api_key", api_key="test-secret"),
+        ServerConfig(auth_mode="api_key", api_key="test-secret"),  # pragma: allowlist secret (synthetic test fixture)
     )
 
     with caplog.at_level("ERROR"), TestClient(app) as client:
@@ -634,7 +634,7 @@ def test_rest_masks_unexpected_error_details_from_client_and_logs(caplog):
 def test_rest_compatibility_routes_share_auth_and_serialize_results():
     app = create_http_server(
         FakeService(),
-        ServerConfig(auth_mode="api_key", api_key="test-secret"),
+        ServerConfig(auth_mode="api_key", api_key="test-secret"),  # pragma: allowlist secret (synthetic test fixture)
     )
     auth = {"Authorization": "Bearer test-secret"}
 

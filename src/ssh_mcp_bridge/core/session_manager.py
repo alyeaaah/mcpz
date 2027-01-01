@@ -355,6 +355,8 @@ class SshSessionManager:
 
             # Create new session
             host_config = self.config.get_host(host_name)
+            if host_config is None:
+                raise ValueError("Unknown host alias")
             session = SshSession(
                 host_config,
                 execution_mode=host_config.execution_mode,

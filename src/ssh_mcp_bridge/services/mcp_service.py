@@ -127,7 +127,7 @@ class McpService:
             Session statistics
         """
         with self.session_manager.lock:
-            stats = {
+            stats: Dict[str, Any] = {
                 "total_hosts": len(self.session_manager.config.hosts),
                 "active_host_connections": len(self.session_manager.sessions),
                 "total_sessions": sum(
