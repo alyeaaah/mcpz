@@ -36,6 +36,8 @@ jobs:
         run: bash ci/ssh-fixture/run.sh
       - name: Typed target operations on a disposable Ubuntu target
         run: bash ci/operations-fixture/run.sh
+      - name: MCP client flow over TLS with signed tokens
+        run: PYTHONPATH=src python ci/interop_smoke.py
       - name: Docker helpers against the runner's engine (labelled resources only)
         run: python ci/docker_integration.py
   release-gate:

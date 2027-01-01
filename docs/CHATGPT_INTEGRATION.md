@@ -1,5 +1,7 @@
 # ChatGPT Integration Guide
 
+> **Current status:** ChatGPT has not been tested with MCPZ. See [client compatibility](CLIENT_COMPATIBILITY.md) for tested clients and setup steps.
+
 > MCPZ staging security migration: legacy upstream inventory samples below are not accepted as written. Follow [version 1 SSH inventory](SSH_INVENTORY.md) instead (dedicated keys, independently verified pins, no passwords). Remote HTTP requires OIDC; see [remote auth](REMOTE_AUTH.md).
 
 
