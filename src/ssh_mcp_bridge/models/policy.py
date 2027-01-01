@@ -1,5 +1,6 @@
 """Closed operation catalog and subject/host authorization."""
 import os
+import posixpath
 import time
 from pathlib import Path
 from dataclasses import dataclass
@@ -21,6 +22,45 @@ class InventoryArgs(BaseModel):
     """Read-only typed system inventory request."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class FileReadArgs(BaseModel):
+    """One bounded operation under the target's independently configured file roots."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["stat", "list", "read"]
+    path: str = Field(min_length=1, max_length=1024)
+    offset: int = Field(default=0, ge=0)
+    length: int = Field(default=12000, ge=1, le=12000)
+    limit: int = Field(default=100, ge=1, le=200)
+
+    @model_validator(mode="after")
+    def validate_action(self):
+        if self.action != "read" and (self.offset != 0 or self.length != 12000):
+            raise ValueError("Read cursor only applies to download")
+        if self.action != "list" and self.limit != 100:
+            raise ValueError("List limit only applies to directory listing")
+        return self
+
+
+class FileWriteArgs(BaseModel):
+    """Replacement of one existing target file from an allowlisted local source."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    local_path: str = Field(min_length=1, max_length=1024)
+    remote_path: str = Field(min_length=1, max_length=1024)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    target_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    diff_preview: str = Field(default="", max_length=8192)
+
+    @model_validator(mode="after")
+    def validate_paths(self):
+        for value in (self.local_path, self.remote_path):
+            if (not value.startswith("/") or ".." in Path(value).parts
+                    or value != posixpath.normpath(value)
+                    or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+                raise ValueError("File paths must be canonical absolute paths")
+        return self
 
 
 class LogArgs(BaseModel):
@@ -73,6 +113,8 @@ class Operation:
 CATALOG = {
     "host.health": Operation("read", HealthArgs, frozenset({"viewer", "operator"}), True),
     "system.inventory": Operation("read", InventoryArgs, frozenset({"viewer", "operator"}), True),
+    "files.read": Operation("read", FileReadArgs, frozenset({"viewer", "operator"}), True),
+    "files.write": Operation("high", FileWriteArgs, frozenset({"operator"}), True),
     "logs.read": Operation("read", LogArgs, frozenset({"viewer", "operator"}), True),
     # Write dispatch still requires approval, target opt-in, signer and kill switch.
     "service.restart": Operation("high", RestartArgs, frozenset({"operator"}), True),
@@ -131,10 +173,14 @@ class Policy:
             result.add("host_health")
         if any(self.permits(subject, h.name, "system.inventory") for h in self.config.hosts):
             result.add("system_inventory")
+        if any(self.permits(subject, h.name, "files.read") for h in self.config.hosts):
+            result.update({"stat_remote_path", "list_remote_directory", "download_file"})
         if any(self.permits(subject, h.name, "logs.read") for h in self.config.hosts):
             result.add("read_logs")
         if any(self.can_plan(subject, h.name, "service.restart") for h in self.config.hosts):
             result.add("plan_operation")
+        if any(self.can_plan(subject, h.name, "files.write") for h in self.config.hosts):
+            result.add("plan_file_write")
         if any(self.can_plan(subject, h.name, op) for h in self.config.hosts for op in ("key.enroll", "key.revoke")):
             result.add("plan_key_rotation")
         return result

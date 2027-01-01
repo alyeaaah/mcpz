@@ -20,7 +20,7 @@ from typing import Dict, List
 
 from ssh_mcp_bridge.core.ssh_session import OutcomeUnknown, SshSession, fingerprint, load_private_key
 from ssh_mcp_bridge.models.config import Config
-from ssh_mcp_bridge.models.policy import HealthArgs, InventoryArgs, LogArgs, Policy, PolicyDenied
+from ssh_mcp_bridge.models.policy import FileReadArgs, FileWriteArgs, HealthArgs, InventoryArgs, LogArgs, Policy, PolicyDenied
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.keys import KeyStore
 from ssh_mcp_bridge.storage.redaction import redact
@@ -201,6 +201,56 @@ class SshSessionManager:
                 return {"host": host, "health": "degraded" if payload["errors"] else "healthy", **payload}
             except (ValueError, TypeError, json.JSONDecodeError):
                 raise PolicyDenied("System inventory returned an invalid response") from None
+        if operation == "files.read":
+            if not isinstance(validated, FileReadArgs):
+                raise PolicyDenied("Operation denied by policy")
+            config = self.config.get_host(host)
+            if config is None or config.execution_mode != "exec":
+                raise PolicyDenied("Operation denied by policy")
+            request = json.dumps(validated.model_dump(), sort_keys=True, separators=(",", ":")).encode()
+            with self._operation_slot(host):
+                result = self._get_or_create_session(host).execute_command(
+                    "mcpz-file-read-v1", cancel=cancel, input_data=request
+                )
+            if result.exit_status != 0 or result.truncated:
+                raise PolicyDenied("File operation denied or response exceeded limits")
+            try:
+                payload = json.loads(result.output)
+                if validated.action == "stat":
+                    if (not isinstance(payload, dict) or set(payload) not in (
+                            {"name", "type", "size", "mtime"},
+                            {"name", "type", "size", "mtime", "sha256"})):
+                        raise ValueError
+                    self._validate_file_metadata(payload)
+                elif validated.action == "list":
+                    if (not isinstance(payload, dict) or set(payload) != {"entries", "truncated"}
+                            or type(payload["truncated"]) is not bool or not isinstance(payload["entries"], list)
+                            or len(payload["entries"]) > validated.limit):
+                        raise ValueError
+                    for entry in payload["entries"]:
+                        self._validate_file_metadata(entry)
+                else:
+                    if (not isinstance(payload, dict) or set(payload) != {
+                            "name", "type", "size", "mtime", "sha256", "offset", "next_offset", "data"}
+                            or payload["type"] != "file" or payload["offset"] != validated.offset
+                            or not isinstance(payload["sha256"], str)
+                            or not re.fullmatch(r"[a-f0-9]{64}", payload["sha256"])
+                            or payload["next_offset"] is not None and type(payload["next_offset"]) is not int
+                            or not isinstance(payload["data"], str)):
+                        raise ValueError
+                    self._validate_file_metadata({key: payload[key] for key in ("name", "type", "size", "mtime")})
+                    raw = base64.b64decode(payload["data"], validate=True)
+                    if len(raw) > validated.length or payload["offset"] + len(raw) > payload["size"]:
+                        raise ValueError
+                    expected_next = payload["offset"] + len(raw)
+                    if (payload["next_offset"] is None and expected_next < payload["size"]
+                            or payload["next_offset"] is not None and payload["next_offset"] != expected_next):
+                        raise ValueError
+                    payload["data"] = base64.b64encode(raw).decode("ascii")
+                    payload["untrusted"] = True
+                return {"host": host, "action": validated.action, **payload}
+            except (ValueError, TypeError, json.JSONDecodeError):
+                raise PolicyDenied("File helper returned an invalid response") from None
         if operation != "host.health" or not isinstance(validated, HealthArgs):
             raise PolicyDenied("Operation denied by policy")
         config = self.config.get_host(host)
@@ -213,6 +263,19 @@ class SshSessionManager:
             result = session.execute_command(command, cancel=cancel) if cancel is not None else session.execute_command(command)
         return {"host": host, "check": validated.check, "healthy": result.exit_status == 0,
                 "exit_code": result.exit_status, "truncated": getattr(result, "truncated", False)}
+
+    @staticmethod
+    def _validate_file_metadata(item):
+        if (not isinstance(item, dict) or set(item) not in (
+                {"name", "type", "size", "mtime"}, {"name", "type", "size", "mtime", "sha256"})
+                or not isinstance(item["name"], str) or not 1 <= len(item["name"]) <= 255
+                or item["type"] not in {"file", "directory", "symlink", "other"}
+                or type(item["size"]) is not int or item["size"] < 0
+                or type(item["mtime"]) is not int or item["mtime"] < 0):
+            raise ValueError
+        if "sha256" in item and (not isinstance(item["sha256"], str)
+                                  or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"])):
+            raise ValueError
 
     def _rotation_fields(self, config, operation, args):
         if self.key_store is None:
@@ -231,6 +294,19 @@ class SshSessionManager:
     def preview_write_precondition(self, host: str, operation: str, args: dict):
         self.policy.authorize_plan(current_subject.get(), host, operation, args)
         config = self.config.get_host(host)
+        if operation == "files.write":
+            validated = FileWriteArgs.model_validate(args)
+            if config is None or not config.privileged_operations:
+                raise PolicyDenied("File write helper unavailable")
+            fd, local_digest, _ = self._open_local_source(validated.local_path)
+            os.close(fd)
+            if local_digest != validated.sha256:
+                raise PolicyDenied("Local file changed after planning")
+            remote = self._remote_file_stat(host, validated.remote_path)
+            if (remote.get("type") != "file" or not isinstance(remote.get("sha256"), str)
+                    or remote["sha256"] != validated.target_sha256):
+                raise PolicyDenied("Target must be an existing regular file")
+            return remote["sha256"]
         if (config is None or not config.privileged_operations or operation not in {"service.restart", "key.enroll", "key.revoke"}
                 or not self.config.security.approval_signing_key_path):
             return None
@@ -269,7 +345,7 @@ class SshSessionManager:
         with state.transaction() as conn:
             plan = validate_consumed_job(conn, self, job_id, subject, host, operation, args)
         config = self.config.get_host(host)
-        if (config is None or not config.privileged_operations or operation not in {"service.restart", "key.enroll", "key.revoke"}
+        if (config is None or not config.privileged_operations or operation not in {"service.restart", "key.enroll", "key.revoke", "files.write"}
                 or preconditions != plan["preconditions"] or not self.config.security.approval_signing_key_path):
             raise PolicyDenied("Write adapter unavailable")
         expected = preconditions["target_state"]
@@ -279,18 +355,33 @@ class SshSessionManager:
         key = self._approval_signer()
         job = uuid.UUID(job_id).hex
         expiry = str(plan["expires_at"])
-        op = {"service.restart": "restart", "key.enroll": "key-enroll", "key.revoke": "key-revoke"}[operation]
-        fields = [] if operation == "service.restart" else self._rotation_fields(config, operation, args)
+        op = {"service.restart": "restart", "key.enroll": "key-enroll", "key.revoke": "key-revoke",
+              "files.write": "file-write"}[operation]
+        fields = ([] if operation == "service.restart" else
+                  self._rotation_fields(config, operation, args) if operation != "files.write" else
+                  [base64.urlsafe_b64encode(args["remote_path"].encode()).decode().rstrip("="), args["sha256"]])
         message = ("\n".join([f"mcpz-{op}-v1", host, expected, job, expiry, *fields]) + "\n").encode("ascii")
         signature = key.sign(message).hex()
         self.policy.authorize_write(subject, host, operation, args)
         with self._operation_slot(host):
             self.policy.authorize_write(subject, host, operation, args)
-            result = self._get_or_create_session(host).execute_command(
+            session = self._get_or_create_session(host)
+            if operation == "files.write":
+                self._stage_local_source(session, args, job, cancel=cancel)
+            result = session.execute_command(
                 f"mcpz-{op}-v1", input_data=" ".join([expected, job, expiry, *fields, signature]).encode("ascii"), cancel=cancel)
         if result.exit_status == 76:
             raise OutcomeUnknown("Privileged outcome unknown")
-        if result.exit_status == 0 and operation != "service.restart":
+        if result.exit_status == 0 and operation == "files.write":
+            try:
+                payload = json.loads(result.output)
+                if (not isinstance(payload, dict) or set(payload) != {"sha256", "bytes", "backup_id", "applied_at"}
+                        or payload["sha256"] != args["sha256"] or type(payload["bytes"]) is not int
+                        or payload["backup_id"] != job or type(payload["applied_at"]) is not int):
+                    raise ValueError
+            except (ValueError, TypeError, json.JSONDecodeError):
+                raise OutcomeUnknown("File applied but result could not be verified") from None
+        if result.exit_status == 0 and operation not in {"service.restart", "files.write"}:
             if self.key_store is None:
                 raise OutcomeUnknown("Key update metadata unavailable")
             try:
@@ -319,6 +410,112 @@ class SshSessionManager:
 
     def upload_file(self, *args, **kwargs):
         raise PolicyDenied("Raw SFTP is disabled")
+
+    def _open_local_source(self, local_path: str):
+        path = Path(local_path).expanduser()
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError:
+            raise PolicyDenied("Local source unavailable") from None
+        if path != resolved:
+            raise PolicyDenied("Local source may not traverse symlinks")
+        self._validate_local_path(resolved)
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1):
+                raise PolicyDenied("Unsafe local source")
+            self._check_transfer_size(info.st_size)
+            if info.st_size == 0:
+                raise PolicyDenied("Empty source files are not supported")
+            digest = hashlib.sha256()
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+            os.lseek(fd, 0, os.SEEK_SET)
+            return fd, digest.hexdigest(), info.st_size
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _remote_file_stat(self, host: str, remote_path: str):
+        args = FileReadArgs(action="stat", path=remote_path).model_dump()
+        config = self.config.get_host(host)
+        if config is None or not config.privileged_operations:
+            raise PolicyDenied("File helper unavailable")
+        request = json.dumps(args, sort_keys=True, separators=(",", ":")).encode()
+        with self._operation_slot(host):
+            result = self._get_or_create_session(host).execute_command(
+                "mcpz-file-read-v1", input_data=request)
+        if result.exit_status != 0 or result.truncated:
+            raise PolicyDenied("Target file metadata unavailable")
+        try:
+            payload = json.loads(result.output)
+            if not isinstance(payload, dict):
+                raise ValueError
+            self._validate_file_metadata(payload)
+            return payload
+        except (ValueError, TypeError, json.JSONDecodeError):
+            raise PolicyDenied("Target file metadata invalid") from None
+
+    def _remote_file_preview(self, host: str, remote_path: str, length: int = 4096):
+        args = FileReadArgs(action="read", path=remote_path, length=length).model_dump()
+        request = json.dumps(args, sort_keys=True, separators=(",", ":")).encode()
+        with self._operation_slot(host):
+            result = self._get_or_create_session(host).execute_command(
+                "mcpz-file-read-v1", input_data=request)
+        if result.exit_status != 0 or result.truncated:
+            raise PolicyDenied("Target file preview unavailable")
+        try:
+            payload = json.loads(result.output)
+            if (not isinstance(payload, dict) or set(payload) != {
+                    "name", "type", "size", "mtime", "sha256", "offset", "next_offset", "data"}
+                    or payload.get("type") != "file" or payload.get("offset") != 0
+                    or not isinstance(payload.get("sha256"), str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", payload["sha256"])
+                    or not isinstance(payload.get("data"), str)
+                    or type(payload.get("size")) is not int or payload["size"] < 0):
+                raise ValueError
+            self._validate_file_metadata({key: payload[key] for key in ("name", "type", "size", "mtime")})
+            data = base64.b64decode(payload["data"], validate=True)
+            if (len(data) > length
+                    or (payload["next_offset"] is None and len(data) < payload["size"])
+                    or (payload["next_offset"] is not None and payload["next_offset"] != len(data))):
+                raise ValueError
+            return {"sha256": payload["sha256"], "size": payload["size"], "data": data}
+        except (ValueError, TypeError, json.JSONDecodeError):
+            raise PolicyDenied("Target file preview invalid") from None
+
+    def _stage_local_source(self, session, args: dict, job: str, *, cancel=None):
+        fd, digest, size = self._open_local_source(args["local_path"])
+        transfer_digest = hashlib.sha256()
+        content = bytearray()
+        try:
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                transfer_digest.update(chunk)
+                content.extend(chunk)
+            if len(content) != size or transfer_digest.hexdigest() != args["sha256"] or digest != args["sha256"]:
+                raise PolicyDenied("Local file changed during staging")
+        finally:
+            os.close(fd)
+        header = json.dumps({"operation": "stage-stream", "stage_id": job,
+                             "sha256": args["sha256"], "size": size},
+                            sort_keys=True, separators=(",", ":")).encode() + b"\n"
+        result = session.execute_command("mcpz-file-stage-v1", input_data=header + content,
+                                         cancel=cancel, timeout=120)
+        if result.exit_status != 0 or result.truncated:
+            raise PolicyDenied("File staging failed")
+        try:
+            payload = json.loads(result.output)
+            if not isinstance(payload, dict) or set(payload) != {"offset"} or payload["offset"] != size:
+                raise ValueError
+        except (ValueError, TypeError, json.JSONDecodeError):
+            raise PolicyDenied("File staging returned an invalid response") from None
 
     def close_session(self, *args, **kwargs):
         raise PolicyDenied("Raw session control is disabled")

@@ -118,6 +118,8 @@ def test_security_config_rejects_invalid_size_limit():
     """Test file-transfer size limit validation."""
     with pytest.raises(ValueError, match="max_file_transfer_mb"):
         SecurityConfig(max_file_transfer_mb=0)
+    with pytest.raises(ValueError, match="max_file_transfer_mb"):
+        SecurityConfig(max_file_transfer_mb=101)
 
 
 def test_server_config_reads_auth_environment_and_legacy_alias(monkeypatch):

@@ -3,6 +3,7 @@
 import base64
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -140,11 +141,12 @@ def check_signature(message, signature):
 def read_proof():
     deadline = time.monotonic() + 3
     data = bytearray()
-    while len(data) <= 512:
+    limit = 2048
+    while len(data) <= limit:
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([0], [], [], remaining)[0]:
             raise ValueError("Proof timeout")
-        chunk = os.read(0, 513 - len(data))
+        chunk = os.read(0, limit + 1 - len(data))
         if not chunk:
             return data.decode("ascii").split(" ")
         data.extend(chunk)
@@ -176,6 +178,49 @@ def read_inventory():
     return result.returncode
 
 
+def read_file():
+    """Run the root-owned, bounded file browser under configured roots."""
+    request = sys.stdin.buffer.read(16 * 1024 + 1)
+    if len(request) > 16 * 1024:
+        return 64
+    result = subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/mcpz/read_files.py"],
+                            input=request, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=20, env=ENV)
+    if len(result.stdout) > 24 * 1024:
+        return 65
+    sys.stdout.buffer.write(result.stdout)
+    return result.returncode
+
+
+def stage_file():
+    result = subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/mcpz/write_files.py"],
+                            stdin=0, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=120, env=ENV)
+    if len(result.stdout) > 1024:
+        return 65
+    sys.stdout.buffer.write(result.stdout)
+    return result.returncode
+
+
+def apply_file(fields, job, expected):
+    if len(fields) != 2:
+        return 64
+    try:
+        padding = "=" * (-len(fields[0]) % 4)
+        path = base64.urlsafe_b64decode(fields[0] + padding).decode("utf-8")
+        request = json.dumps({"operation": "apply", "path": path, "stage_id": job,
+                              "sha256": fields[1], "expected": expected}, separators=(",", ":")).encode()
+    except (ValueError, UnicodeError):
+        return 64
+    result = subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/mcpz/write_files.py"],
+                            input=request, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=30, env=ENV)
+    if len(result.stdout) > 2048:
+        return 65
+    sys.stdout.buffer.write(result.stdout)
+    return result.returncode
+
+
 def main(argv):
     if os.geteuid() != 0:
         return 64
@@ -194,17 +239,25 @@ def main(argv):
             return read_logs()
         if argv == ["system-inventory"]:
             return read_inventory()
-        if len(argv) != 1 or argv[0] not in {"restart", "key-enroll", "key-revoke"}:
+        if argv == ["read-file"]:
+            return read_file()
+        if argv == ["stage-file"]:
+            return stage_file()
+        if len(argv) != 1 or argv[0] not in {"restart", "key-enroll", "key-revoke", "file-write"}:
             return 64
         operation = argv[0]
         proof = read_proof()
-        field_count = {"restart": 0, "key-enroll": 1, "key-revoke": 2}[operation]
+        field_count = {"restart": 0, "key-enroll": 1, "key-revoke": 2, "file-write": 2}[operation]
         if len(proof) != 4 + field_count:
             return 64
         expected, job, expiry = proof[:3]
         fields, signature = proof[3:-1], proof[-1]
-        for field in fields:
-            public_blob(field)
+        if operation in {"key-enroll", "key-revoke"}:
+            for field in fields:
+                public_blob(field)
+        if operation == "file-write" and (not re.fullmatch(r"[A-Za-z0-9_-]{1,1400}", fields[0])
+                                           or not re.fullmatch(r"[a-f0-9]{64}", fields[1])):
+            return 64
         if (not re.fullmatch(r"[a-f0-9]{64}", expected) or not re.fullmatch(r"[a-f0-9]{32}", job)
                 or not re.fullmatch(r"[0-9]{10}", expiry) or not re.fullmatch(r"[a-f0-9]{128}", signature)):
             return 64
@@ -219,7 +272,8 @@ def main(argv):
         lock = os.open(STATE / "restart.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            actual = state_digest() if operation == "restart" else key_state_digest()
+            actual = (state_digest() if operation == "restart" else
+                      key_state_digest() if operation in {"key-enroll", "key-revoke"} else expected)
             if actual != expected or os.path.lexists(CONFIG / "STOP_WRITES") or int(expiry) <= int(time.time()):
                 return 65
             # Root-only one-use marker is durable BEFORE attempting restart.
@@ -234,6 +288,11 @@ def main(argv):
             finally:
                 os.close(directory)
             if operation != "restart":
+                if operation == "file-write":
+                    try:
+                        return apply_file(fields, job, expected)
+                    except (OSError, subprocess.SubprocessError):
+                        return 76
                 try:
                     update_authorized(operation, fields, job)
                     return 0

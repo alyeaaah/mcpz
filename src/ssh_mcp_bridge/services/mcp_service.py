@@ -2,8 +2,12 @@
 
 import logging
 import functools
+import difflib
 import uuid
 import time
+import os
+import hashlib
+from pathlib import Path
 from typing import Dict, List
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
@@ -14,6 +18,7 @@ from ssh_mcp_bridge.services.approvals import ApprovalService
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import StateStore
 from ssh_mcp_bridge.storage.keys import KeyStore
+from ssh_mcp_bridge.storage.redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +68,7 @@ class McpService:
 
     def visible_tools(self, subject: str | None) -> set[str]:
         tools = self.session_manager.policy.visible_tools(subject)
-        if tools & {"host_health", "plan_operation", "plan_key_rotation"}:
+        if tools & {"host_health", "plan_operation", "plan_key_rotation", "plan_file_write"}:
             tools.update({"job_status", "cancel_job"})
         return tools
 
@@ -111,6 +116,52 @@ class McpService:
             args["replacement_id"] = replacement_id
         return self.approvals.preview(host, operation, args)
 
+    @audited
+    def plan_file_write(self, host: str, local_path: str, remote_path: str) -> dict:
+        if not self.session_manager.policy.can_plan(current_subject.get(), host, "files.write"):
+            raise PolicyDenied("Operation denied by policy")
+        fd, digest, source_size = self.session_manager._open_local_source(local_path)
+        try:
+            source_preview = os.read(fd, 4096)
+            os.lseek(fd, 0, os.SEEK_SET)
+            verify_digest = hashlib.sha256()
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                verify_digest.update(chunk)
+            if verify_digest.hexdigest() != digest:
+                raise PolicyDenied("Local file changed while preparing plan")
+        finally:
+            os.close(fd)
+        target = self.session_manager._remote_file_stat(host, remote_path)
+        if target.get("type") != "file" or not isinstance(target.get("sha256"), str):
+            raise PolicyDenied("Target must be an existing regular file")
+        remote = self.session_manager._remote_file_preview(host, remote_path)
+        if remote["sha256"] != target["sha256"]:
+            raise PolicyDenied("Target changed while preparing plan")
+        try:
+            old_text = remote["data"].decode("utf-8")
+            new_text = source_preview.decode("utf-8")
+            if any(ord(char) < 32 and char not in "\n\r\t" for char in old_text + new_text):
+                raise UnicodeError
+            diff = "".join(difflib.unified_diff(
+                old_text.splitlines(keepends=True), new_text.splitlines(keepends=True),
+                fromfile="remote/current", tofile="planned/replacement", n=2))
+            if source_size > 4096 or remote["size"] > 4096:
+                diff += "\n[diff preview limited to the first 4 KiB; the full SHA-256 and size are in the plan]"
+            if len(diff) > 8192:
+                diff = diff[:8192] + "\n[diff truncated]"
+        except UnicodeError:
+            diff = "[text diff unavailable; compare the approved SHA-256 values]"
+        diff = redact(diff)
+        if len(diff) > 8192:
+            diff = diff[:8160] + "\n[redacted preview truncated]"
+        args = {"local_path": str(Path(local_path).expanduser().resolve(strict=True)),
+                "remote_path": remote_path, "sha256": digest,
+                "target_sha256": target["sha256"], "diff_preview": diff}
+        return self.approvals.preview(host, "files.write", args)
+
     def job_status(self, job_id: str) -> dict:
         return self.jobs.status(job_id)
 
@@ -127,15 +178,21 @@ class McpService:
 
     @audited
     def stat_remote_path(self, host: str, remote_path: str):
-        raise PolicyDenied("Raw SFTP is disabled")
+        return self.session_manager.execute_operation(host, "files.read", {
+            "action": "stat", "path": remote_path,
+        })
 
     @audited
     def list_remote_directory(self, host: str, remote_path: str, limit: int = 200):
-        raise PolicyDenied("Raw SFTP is disabled")
+        return self.session_manager.execute_operation(host, "files.read", {
+            "action": "list", "path": remote_path, "limit": limit,
+        })
 
     @audited
-    def download_file(self, host: str, remote_path: str, local_path: str, overwrite: bool = False):
-        raise PolicyDenied("Raw SFTP is disabled")
+    def download_file(self, host: str, remote_path: str, offset: int = 0, length: int = 12000):
+        return self.session_manager.execute_operation(host, "files.read", {
+            "action": "read", "path": remote_path, "offset": offset, "length": length,
+        })
 
     @audited
     def upload_file(self, host: str, local_path: str, remote_path: str, overwrite: bool = False):
@@ -143,7 +200,12 @@ class McpService:
 
     @audited
     def get_file_transfer_config(self):
-        raise PolicyDenied("Raw SFTP is disabled")
+        return {"max_file_transfer_bytes": self.session_manager.config.security.max_file_transfer_mb * 1024 * 1024,
+                "max_download_chunk_bytes": 12000,
+                "remote_roots": "configured on each target in /etc/mcpz/file-roots.json",
+                "approved_replacements_enabled": self.session_manager.config.security.writes_enabled,
+                "independent_approval_required": True,
+                "creation_and_deletion_enabled": False}
 
     @audited
     def close_session(self, host: str):

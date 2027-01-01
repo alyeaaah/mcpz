@@ -53,8 +53,8 @@ class FakeService:
     def list_remote_directory(self, host, remote_path, limit):
         return {"host": host, "path": remote_path, "entries": [], "limit": limit}
 
-    def download_file(self, host, remote_path, local_path, overwrite):
-        return {"host": host, "remote_path": remote_path, "local_path": local_path}
+    def download_file(self, host, remote_path, offset, length):
+        return {"host": host, "remote_path": remote_path, "offset": offset, "length": length}
 
     def upload_file(self, host, local_path, remote_path, overwrite):
         return {"host": host, "local_path": local_path, "remote_path": remote_path}
@@ -647,7 +647,8 @@ def test_rest_compatibility_routes_share_auth_and_serialize_results():
                 json={
                     "host": "test-host",
                     "remote_path": "/tmp/file",
-                    "local_path": "/tmp/file",
+                    "offset": 0,
+                    "length": 1024,
                 },
             ).status_code
             == 200
@@ -837,7 +838,7 @@ def test_actual_policy_filters_remote_tools_and_denies_legacy_routes(remote_oidc
         assert client.post("/api/v1/host-health", headers=allowed, json={"host": "two"}).status_code == 403
         assert client.post("/api/v1/host-health", headers=allowed, json={"host": "one", "check": "ssh;id"}).status_code == 422
         assert client.post("/api/v1/execute", headers=allowed, json={"host": "one", "command": "id"}).status_code == 403
-        assert client.post("/api/v1/download", headers=allowed, json={"host": "one", "remote_path": "/etc/shadow", "local_path": "/tmp/file"}).status_code == 403
+        assert client.post("/api/v1/download", headers=allowed, json={"host": "one", "remote_path": "/etc/shadow", "offset": 0}).status_code == 403
         req = mcp_tools_list_request()
         req["method"] = "tools/call"
         req["params"] = {"name": "host_health", "arguments": {"host": "one", "check": "ssh", "command": "id"}}

@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastmcp.server.auth import MultiAuth, RemoteAuthProvider
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 from starlette.responses import JSONResponse
 
 from ssh_mcp_bridge.api.identity import SubjectJWTVerifier, require_https_url
@@ -68,10 +68,11 @@ class ListRemoteDirectoryRequest(BaseModel):
 class DownloadFileRequest(BaseModel):
     """Request model for download_file."""
 
+    model_config = ConfigDict(extra="forbid", strict=True)
     host: str
     remote_path: str
-    local_path: str
-    overwrite: bool = False
+    offset: int = Field(default=0, ge=0, le=104857600)
+    length: int = Field(default=12000, ge=1, le=12000)
 
 
 class UploadFileRequest(BaseModel):
@@ -449,6 +450,21 @@ def create_http_server(
         except PolicyDenied:
             raise HTTPException(status_code=403, detail="Operation denied by policy") from None
 
+    class PlanFileWriteRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        host: str
+        local_path: str
+        remote_path: str
+
+    @app.post("/api/v1/plan-file-write", dependencies=[Depends(verify_authentication)])
+    async def plan_file_write(request: PlanFileWriteRequest):
+        try:
+            return service.plan_file_write(request.host, request.local_path, request.remote_path)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
+        except Exception as error:
+            raise _internal_server_error("File write plan", error) from None
+
     register_operator_approval(app, service, server_config)
 
     @app.get("/api/v1/jobs/{job_id}", dependencies=[Depends(verify_authentication)])
@@ -527,14 +543,10 @@ def create_http_server(
 
     @app.post("/api/v1/download", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def download_file(request: DownloadFileRequest):
-        """Download a remote file to the MCP server filesystem."""
+        """Return a bounded chunk from a scoped remote file."""
         try:
-            return service.download_file(
-                request.host,
-                request.remote_path,
-                request.local_path,
-                request.overwrite,
-            )
+            return service.download_file(request.host, request.remote_path,
+                                         request.offset, request.length)
         except PolicyDenied:
             raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except ValueError as e:

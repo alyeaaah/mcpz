@@ -1,6 +1,9 @@
 """Rootless tests of exact target dispatcher and signed-proof validation."""
 import importlib.util
 import io
+import hashlib
+import os
+import stat
 from pathlib import Path
 import time
 
@@ -31,6 +34,8 @@ def test_dispatch_exact_argv():
         "/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "restart"]
     assert module.command_argv("mcpz-log-v1") == [
         "/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "read-logs"]
+    assert module.command_argv("mcpz-file-read-v1") == [
+        "/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "read-file"]
     with pytest.raises(ValueError):
         module.command_argv("mcpz-log-v1; id")
 
@@ -66,6 +71,89 @@ def test_log_helper_only_reads_fixed_paths_and_rejects_bad_requests(tmp_path, mo
     link.symlink_to(bad)
     with pytest.raises(OSError):
         helper._file_records(link, 2, 1)
+
+
+def test_file_helper_uses_configured_roots_and_blocks_traversal_and_symlinks(tmp_path, monkeypatch):
+    helper = load("read_files")
+    root = tmp_path / "root"
+    root.mkdir()
+    secret = root / ".env"
+    secret.write_text("TOKEN=hidden")
+    text = root / "readme.txt"
+    text.write_text("safe file payload")
+    (root / "secret.txt").write_text("not selectable")
+    link = root / "linked.txt"
+    link.symlink_to(text)
+    monkeypatch.setattr(helper, "_roots", lambda: [str(root)])
+    assert helper._path(str(text)) == str(root)
+    result = helper._read(str(text), str(root), 0, 4)
+    assert result["data"] == "c2FmZQ==" and result["next_offset"] == 4
+    listing = helper._list(str(root), str(root), 20)
+    names = {entry["name"] for entry in listing["entries"]}
+    assert ".env" not in names and "secret.txt" not in names
+    assert next(item for item in listing["entries"] if item["name"] == "linked.txt")["type"] == "symlink"
+    with pytest.raises(ValueError):
+        helper._path(str(root / ".." / "outside"))
+    with pytest.raises(OSError):
+        helper._read(str(link), str(root), 0, 4)
+
+
+def test_file_write_stage_apply_and_target_change_rejection(tmp_path, monkeypatch):
+    helper = load("write_files")
+    root = tmp_path / "write-root"
+    state = tmp_path / "state"
+    root.mkdir()
+    state.mkdir(mode=0o700)
+    target = root / "settings.conf"
+    original = b"old setting\n"
+    replacement = b"approved setting\n"
+    target.write_bytes(original)
+    monkeypatch.setattr(helper, "STATE", state)
+    monkeypatch.setattr(helper, "OWNER_UID", os.geteuid())
+    monkeypatch.setattr(helper, "_write_roots", lambda: [str(root)])
+    stage_id = "a" * 32
+    desired = hashlib.sha256(replacement).hexdigest()
+    expected = hashlib.sha256(original).hexdigest()
+    response = helper.stage_stream({"stage_id": stage_id, "sha256": desired,
+                                    "size": len(replacement)}, io.BytesIO(replacement))
+    assert response["offset"] == len(replacement)
+    result = helper.apply({"path": str(target), "stage_id": stage_id,
+                           "sha256": desired, "expected": expected})
+    assert target.read_bytes() == replacement
+    assert result["backup_id"] == stage_id
+    assert (state / (stage_id + ".backup")).read_bytes() == original
+
+    second_id = "b" * 32
+    newer = b"new unapproved value\n"
+    helper.stage_stream({"stage_id": second_id,
+                         "sha256": hashlib.sha256(newer).hexdigest(),
+                         "size": len(newer)}, io.BytesIO(newer))
+    with pytest.raises(ValueError, match="target changed"):
+        helper.apply({"path": str(target), "stage_id": second_id,
+                      "sha256": hashlib.sha256(newer).hexdigest(), "expected": expected})
+    assert target.read_bytes() == replacement
+
+    rollback_id = "c" * 32
+    final_content = b"replacement before rollback\n"
+    helper.stage_stream({"stage_id": rollback_id,
+                         "sha256": hashlib.sha256(final_content).hexdigest(),
+                         "size": len(final_content)}, io.BytesIO(final_content))
+    real_fsync = helper.os.fsync
+    failed_directory_sync = False
+
+    def fail_once_on_directory(fd):
+        nonlocal failed_directory_sync
+        if not failed_directory_sync and stat.S_ISDIR(os.fstat(fd).st_mode):
+            failed_directory_sync = True
+            raise OSError("synthetic directory fsync failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(helper.os, "fsync", fail_once_on_directory)
+    with pytest.raises(OSError, match="synthetic directory fsync failure"):
+        helper.apply({"path": str(target), "stage_id": rollback_id,
+                      "sha256": hashlib.sha256(final_content).hexdigest(),
+                      "expected": hashlib.sha256(replacement).hexdigest()})
+    assert target.read_bytes() == replacement
 
 
 def test_real_signature_replay_and_stale_baseline(tmp_path, monkeypatch):

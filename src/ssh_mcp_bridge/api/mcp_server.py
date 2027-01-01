@@ -68,6 +68,18 @@ class GrantDiscovery(Middleware):
                      and args.get("check", "ssh") in ("ssh", "uptime"))
         elif name == "system_inventory":
             valid = set(args) == {"host"} and isinstance(args.get("host"), str)
+        elif name == "stat_remote_path":
+            valid = set(args) == {"host", "remote_path"} and all(
+                isinstance(args.get(key), str) for key in ("host", "remote_path"))
+        elif name == "list_remote_directory":
+            valid = (set(args) <= {"host", "remote_path", "limit"}
+                     and all(isinstance(args.get(key), str) for key in ("host", "remote_path"))
+                     and ("limit" not in args or type(args["limit"]) is int))
+        elif name == "download_file":
+            valid = (set(args) <= {"host", "remote_path", "offset", "length"}
+                     and all(isinstance(args.get(key), str) for key in ("host", "remote_path"))
+                     and ("offset" not in args or type(args["offset"]) is int)
+                     and ("length" not in args or type(args["length"]) is int))
         elif name == "read_logs":
             valid = (set(args) <= {"host", "source", "lines", "since", "before_us", "cursor"}
                      and {"host", "source"} <= set(args)
@@ -84,6 +96,9 @@ class GrantDiscovery(Middleware):
             valid = (set(args) <= {"host", "operation", "key_id", "replacement_id"}
                      and isinstance(args.get("host"), str) and isinstance(args.get("key_id"), str)
                      and args.get("operation") in ("key.enroll", "key.revoke"))
+        elif name == "plan_file_write":
+            valid = (set(args) == {"host", "local_path", "remote_path"}
+                     and all(isinstance(args.get(key), str) for key in ("host", "local_path", "remote_path")))
         elif name in {"job_status", "cancel_job"}:
             valid = set(args) == {"job_id"} and isinstance(args.get("job_id"), str)
         else:
@@ -155,6 +170,24 @@ def create_mcp_server(
 
     @mcp.tool()
     @visible_errors
+    def stat_remote_path(host: str, remote_path: str) -> dict:
+        """Read metadata for a path under the target's configured file roots."""
+        return service.stat_remote_path(host, remote_path)
+
+    @mcp.tool()
+    @visible_errors
+    def list_remote_directory(host: str, remote_path: str, limit: int = 100) -> dict:
+        """List bounded entries under a target's configured file roots."""
+        return service.list_remote_directory(host, remote_path, limit)
+
+    @mcp.tool()
+    @visible_errors
+    def download_file(host: str, remote_path: str, offset: int = 0, length: int = 12000) -> dict:
+        """Read one bounded, digest-identified file chunk; repeat with next_offset."""
+        return service.download_file(host, remote_path, offset, length)
+
+    @mcp.tool()
+    @visible_errors
     def read_logs(host: str, source: Literal["mcpz", "nginx_access", "nginx_error", "docker"],
                   lines: int = 100, since: int | None = None, before_us: int | None = None,
                   cursor: str | None = None) -> dict:
@@ -173,6 +206,12 @@ def create_mcp_server(
                           replacement_id: str | None = None) -> dict:
         """Plan a scoped public-key update; requires independent operator approval."""
         return service.plan_key_rotation(host, operation, key_id, replacement_id)
+
+    @mcp.tool()
+    @visible_errors
+    def plan_file_write(host: str, local_path: str, remote_path: str) -> dict:
+        """Create an immutable digest-bound plan for an independently approved file replacement."""
+        return service.plan_file_write(host, local_path, remote_path)
 
     @mcp.tool()
     @visible_errors

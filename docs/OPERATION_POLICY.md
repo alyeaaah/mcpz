@@ -31,6 +31,8 @@ execution.
 | --- | --- | --- | --- |
 | host.health | read | check: ssh or uptime | Enabled for viewer/operator grant |
 | system.inventory | read | host alias | Enabled for viewer/operator grant; reports OS, CPU/load/uptime, memory, root filesystem, process names and systemd service state |
+| files.read | read | action, path, offset, length, limit | Enabled for viewer/operator grant; fixed target helper enforces root-owned `/etc/mcpz/file-roots.json` |
+| files.write | high | local_path, remote_path, source SHA-256, target SHA-256 | Opt-in only; creates an approval plan, requires a distinct approver, rechecks source and target, then atomically replaces an existing regular file |
 | logs.read | read | source, lines (1–200), since (last 7 days), cursor | Enabled for viewer/operator grant; fixed service units and exact Nginx log files only |
 | service.restart | high | service: mcpz | Opt-in only with independent approval and constrained target helper |
 | key.enroll | high | key_id: UUID | Approved public key enrollment and fresh pinned SSH verification |
@@ -53,6 +55,15 @@ never persisted in SQLite. Journal pages are newest-first; use the returned
 `next_before_us` as `before_us` to continue to older journal entries. For
 Nginx files, pass `next_cursor` back as `cursor` to continue toward older
 lines. Both forms are bound to the selected source and reject traversal.
+File metadata, bounded listings and file chunks are served through a separate
+root-owned helper. Target operators maintain exact read roots in
+`/etc/mcpz/file-roots.json`; symlink traversal, sensitive path names, non-regular
+downloads, and files over 100 MiB are denied. Download chunks are at most 12 KB
+and carry the full-file SHA-256 so a client can verify assembled chunks.
+Treat downloaded bytes as untrusted. Replacements use `plan_file_write`, a
+separately approved plan and a root-owned staging/backup helper. A write root
+must also be a read root to produce the human-reviewed content preview. Only
+existing regular files can be replaced; creation and deletion are disabled.
 Remote roles cannot escalate to privileged operations. A separate
 operator approval mechanism and independently constrained SSH account
 are required for write operations, and the job worker reauthorizes policy before running any queued operation. Dashboard does not yet exist; do not enable it through alternate raw APIs.

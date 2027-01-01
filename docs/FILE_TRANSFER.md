@@ -1,6 +1,26 @@
 # File Transfer Guide
 
-> **Inherited upstream reference (v2.2.0).** This guide describes SSH MCP Bridge, not a hardened MCPZ release. Do not run its deployment commands against production or pull upstream images as MCPZ. Start with the [MCPZ README](../README.md) and [foundation notes](MCPZ_FOUNDATION.md).
+MCPZ file operations use root-owned fixed helpers, never raw SFTP. Each VPS
+must have `/etc/mcpz/file-roots.json` owned by root:root mode 0600, with exact
+canonical absolute paths in `read_roots` and `write_roots`. Keep write roots
+narrow; include each write root in `read_roots` too so the approval plan can
+show a human-reviewed diff. Do not include keys, environment files, credentials,
+or secret paths.
+The helpers refuse symlink traversal, cap directory listings and file sizes,
+and return bounded base64 download chunks with a SHA-256 digest. Treat
+downloaded file content as untrusted.
+
+To replace an existing remote file, call `plan_file_write(host, local_path,
+remote_path)`. The local source must be under `allowed_local_paths`; the plan
+binds its SHA-256 and the current remote file SHA-256. Only a separate
+authorized approver can approve it. The gateway rechecks the source, stages
+bounded input through a fixed SSH command, and the target verifies the signed
+approval, path allowlist, content digest and target baseline before atomic
+replacement. A root-only backup is kept for recovery; failed final sync
+restores the previous bytes. New file creation and deletion are not available.
+
+This document retains inherited SSH MCP Bridge details below as historical
+reference only; do not use those examples as supported MCPZ behavior.
 
 SSH MCP Bridge supports bidirectional file transfer using SFTP over the same SSH host definitions used for command execution.
 
