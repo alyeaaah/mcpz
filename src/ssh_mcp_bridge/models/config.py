@@ -162,8 +162,8 @@ class SecurityConfig:
         self.allowed_local_paths = [os.path.expanduser(path) for path in self.allowed_local_paths]
         if type(self.writes_enabled) is not bool:
             raise ValueError("writes_enabled must be boolean")
-        if self.max_file_transfer_mb < 1:
-            raise ValueError("max_file_transfer_mb must be greater than 0")
+        if type(self.max_file_transfer_mb) is not int or not 1 <= self.max_file_transfer_mb <= 100:
+            raise ValueError("max_file_transfer_mb must be between 1 and 100")
 
 
 @dataclass

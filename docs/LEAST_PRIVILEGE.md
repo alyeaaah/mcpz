@@ -14,23 +14,36 @@ or subsequently authorized target:
 - Prepare a dedicated non-root user `mcpz-agent`, no sudo/docker or
   other supplemental privileged groups, key-only SSH and a shell
   suitable for ForceCommand (e.g. /bin/sh). Do not grant root login.
-- Install the three reviewed Python scripts as root:root 0755 at
+- Install the reviewed Python scripts as root:root 0755 at
   /usr/local/libexec/mcpz/dispatch, /usr/local/libexec/mcpz/privileged,
   /usr/local/libexec/mcpz/read_logs.py, and
-  /usr/local/libexec/mcpz/system_inventory.py, with root-owned non-writable
+  /usr/local/libexec/mcpz/system_inventory.py, and
+  /usr/local/libexec/mcpz/read_files.py and
+  /usr/local/libexec/mcpz/write_files.py, with root-owned non-writable
   parent directories. Ubuntu needs Python 3,
   OpenSSL, sudo and systemd on the destination. Do not install the CI
   systemctl fixture stub on any real server.
-  For upgrades, install the inventory helper before the gateway release;
-  older target helpers reject the new fixed operation. Rollback by reverting
-  the gateway release and removing only the `system-inventory` sudoers entry
-  and dispatcher mapping; no database migration or target data change is used.
+  For upgrades, install the reviewed helpers and roots config before the
+  gateway release; older target helpers reject new fixed operations. Rollback
+  by reverting the gateway release and removing only the corresponding newer
+  sudoers entries and dispatcher mappings; no database migration is used.
 - Install mcpz-agent.sudoers as root:root 0440 at
   /etc/sudoers.d/mcpz-agent; validate via visudo -cf /etc/sudoers.
   Exact allowed arguments are state, restart, key-state, key-enroll,
-  key-revoke, read-logs and system-inventory, all to this fixed helper, no shell or generic
+  key-revoke, read-logs, system-inventory, read-file, stage-file and file-write, all to this fixed helper, no shell or generic
   commands. `read-logs` accepts only bounded JSON selectors and reads
   fixed log sources; it never accepts a path or unit name from the caller.
+  `read-file` accepts paths only under `/etc/mcpz/file-roots.json` read roots.
+  Install that file root:root 0600 with exact absolute, canonical directories.
+  `write_roots` are only for existing regular files that MCPZ may replace after
+  approval; create no broad root such as `/`, `/etc`, or a home directory.
+  Never include credential, key, environment, or secret paths in either list.
+  The gateway's `writes_enabled` kill switch, an operator `files.write` grant,
+  a separate approver grant, and the independent signing key are all required.
+  The file plan binds the source digest, remote path, and current target digest;
+  the source is rechecked before staging and the root helper rechecks the target
+  immediately before atomic replacement. A root-only backup is retained, and
+  failed replacement restores the previous bytes.
   Use a clean user without
   other sudo rules; validate with sudo -l -U mcpz-agent.
 - Add the provided sshd Match block at the **end** of reviewed

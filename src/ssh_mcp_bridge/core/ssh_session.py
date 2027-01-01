@@ -133,7 +133,10 @@ class SshSession:
         """Bounded noninteractive execution; no raw channel exposed to callers."""
         if self.execution_mode != "exec":
             raise ValueError("Shared shell disabled")
-        if input_data is not None and len(input_data) > 512:
+        # File staging is a fixed, digest-bound binary stream; all other typed
+        # helpers accept only small bounded requests.
+        input_limit = 100 * 1024 * 1024 + 512 if command == "mcpz-file-stage-v1" else 16 * 1024
+        if input_data is not None and len(input_data) > input_limit:
             raise ValueError("Input limit exceeded")
         if cancel is not None and cancel.is_set():
             raise ExecutionCancelled("Execution cancelled before dispatch")
