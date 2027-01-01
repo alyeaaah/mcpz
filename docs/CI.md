@@ -9,7 +9,14 @@ python -m pip install --require-hashes --only-binary=:all: -r ci/requirements.lo
 bash ci/check.sh
 docker build -t mcpz-ci:local .
 bash ci/ssh-fixture/run.sh
+bash ci/operations-fixture/run.sh
+PYTHONPATH=src python ci/interop_smoke.py
+PYTHONPATH=src python ci/docker_integration.py
+bash ci/rollout/rehearse.sh
 ```
+
+Run the operations fixture before the rehearsal, which reuses its image as a TLS proxy.
+`docker_integration.py` uses the local engine but touches only resources it labels.
 
 The runtime and tooling locks pin versions and artifact hashes; regenerated via `uv pip compile --python-version 3.12 --generate-hashes requirements.txt -o requirements.lock` and `uv pip compile --python-version 3.12 --generate-hashes -c requirements.lock ci/requirements.in -o ci/requirements.lock`. Review changes, audit, test, and rebuild before accepting updates. OCI base digests were resolved from Docker Hub's manifest index, not guessed. No registry publication. The Ubuntu fixture generates keys per run, is internal-network-only and verifies host trust with a key retrieved independently through the local Docker control plane. It is disposable; it does not yet prove the application enforces strict SSH trust (#4). No live SSH destinations.
 

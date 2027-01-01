@@ -1,79 +1,47 @@
+# MCPZ gateway. Follow docs/DEPLOYMENT.md; run deploy/gateway/preflight.sh first.
 services:
   mcpz:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: mcpz:latest
-    container_name: mcpz
+    build: .
+    image: ${MCPZ_IMAGE:-mcpz:local}
+    pull_policy: never  # Images are built from reviewed source, never pulled by name.
     restart: unless-stopped
-
-    # Load environment variables from .env file
-    env_file:
-      - path: .env
-        required: false
-
-    # Environment variables
-    environment:
-      - SSH_MCP_LOG_LEVEL=${SSH_MCP_LOG_LEVEL:-INFO}
-      # Remote HTTP requires OIDC; supply independently configured IdP values.
-      - AUTH_MODE=${AUTH_MODE:-oidc}
-      - IDP_ISSUER=${IDP_ISSUER:-}
-      - IDP_AUDIENCE=${IDP_AUDIENCE:-}
-      - IDP_JWKS_URI=${IDP_JWKS_URI:-}
-      - MCPZ_STATE_PATH=/var/lib/mcpz/state.db
-      - BASE_URL=${BASE_URL:-}
-
-    # Mount configuration and SSH keys
-    volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./runtime/ssh:/home/mcpuser/.ssh:ro
-      - ./runtime/state:/var/lib/mcpz
-      - ./logs:/app/logs
-
-    # HTTP mode
-    ports:
-      - "127.0.0.1:8080:8080"
+    user: "${MCPZ_UID:-1000}:${MCPZ_GID:-1000}"
     command: ["--http", "config.yaml"]
-
-    # STDIO mode (default) - commented out for HTTP mode
-    # stdin_open: true
-    # tty: true
-
-    # Health check
+    environment:
+      MCPZ_STATE_PATH: /var/lib/mcpz/state.db
+    volumes:
+      - ${MCPZ_DIR:-.}/config.yaml:/app/config.yaml:ro
+      - ${MCPZ_DIR:-.}/runtime/ssh:/run/mcpz/ssh:ro
+      - ${MCPZ_DIR:-.}/runtime/state:/var/lib/mcpz
+      - ${MCPZ_DIR:-.}/runtime/backups:/var/backups/mcpz
+    ports:
+      # Loopback only. A TLS reverse proxy on this host is the public entrance.
+      - "127.0.0.1:${MCPZ_PORT:-8080}:8080"
     healthcheck:
-      test: ["CMD", "python", "-c", "import sys; sys.exit(0)"]
+      test: ["CMD", "python", "-m", "ssh_mcp_bridge.admin", "ready"]
       interval: 30s
-      timeout: 10s
+      timeout: 15s
       retries: 3
-      start_period: 5s
-
-    # Resource limits
-    deploy:
-      resources:
-        limits:
-          cpus: '1.0'
-          memory: 512M
-        reservations:
-          cpus: '0.5'
-          memory: 256M
-
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-    # Security options
-    security_opt:
-      - no-new-privileges:true
+      start_period: 30s
+    stop_grace_period: 60s
     read_only: true
     tmpfs:
-      - /tmp
-
-    # Networks
-    networks:
-      - mcpz-network
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    networks: [gateway]
 
 networks:
-  mcpz-network:
+  gateway:
     driver: bridge
+    ipam:
+      config:
+        # Fixed so that trusted_proxy_ips can name exactly one address: the .1 gateway.
+        - subnet: ${MCPZ_SUBNET:-172.30.87.0/29}

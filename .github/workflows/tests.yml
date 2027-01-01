@@ -40,6 +40,8 @@ jobs:
         run: PYTHONPATH=src python ci/interop_smoke.py
       - name: Docker helpers against the runner's engine (labelled resources only)
         run: python ci/docker_integration.py
+      - name: Rollout rehearsal with the production Compose file
+        run: bash ci/rollout/rehearse.sh
   release-gate:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

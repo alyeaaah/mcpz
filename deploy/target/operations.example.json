@@ -25,5 +25,16 @@
       "docker-ce-cli": "REVIEWED-VERSION",
       "docker-compose-plugin": "REVIEWED-VERSION"
     }
+  },
+  "docker": {
+    "registries": ["docker.io/library/nginx"],
+    "ports": [[8000, 8999]],
+    "protected_volumes": ["app_database"]
+  },
+  "projects": {
+    "app": {
+      "repository": "app",
+      "environment_file": "/etc/mcpz/env/app.env"
+    }
   }
 }

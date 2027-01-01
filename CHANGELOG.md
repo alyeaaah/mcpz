@@ -2,11 +2,14 @@
 
 MCPZ preserves the SSH MCP Bridge upstream history below.
 
-## MCPZ - Unreleased
+## MCPZ 3.0.0rc1 - release candidate
+
+- Add typed, approved server operations, the operator dashboard, readiness, backup and
+  rollout tooling. See [release notes](docs/releases/3.0.0rc1.md).
 
 - Establish MCPZ product identity, local package/CLI and Docker image names.
 - Preserve upstream attribution, namespace compatibility and release history.
-- Mark the fork as development-only pending security and interoperability validation.
+- Not validated on a real server; see [release evidence](docs/RELEASE_EVIDENCE.md).
 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
