@@ -14,15 +14,19 @@ or subsequently authorized target:
 - Prepare a dedicated non-root user `mcpz-agent`, no sudo/docker or
   other supplemental privileged groups, key-only SSH and a shell
   suitable for ForceCommand (e.g. /bin/sh). Do not grant root login.
-- Install the two reviewed Python scripts as root:root 0755 under
-  /usr/local/libexec/mcpz/dispatch and /usr/local/libexec/mcpz/privileged,
-  with root-owned non-writable parent directories. Ubuntu needs Python 3,
+- Install the three reviewed Python scripts as root:root 0755 at
+  /usr/local/libexec/mcpz/dispatch, /usr/local/libexec/mcpz/privileged,
+  and /usr/local/libexec/mcpz/read_logs.py, with root-owned non-writable
+  parent directories. Ubuntu needs Python 3,
   OpenSSL, sudo and systemd on the destination. Do not install the CI
   systemctl fixture stub on any real server.
 - Install mcpz-agent.sudoers as root:root 0440 at
   /etc/sudoers.d/mcpz-agent; validate via visudo -cf /etc/sudoers.
-  Exact allowed arguments are state, restart, key-state, key-enroll and key-revoke, all to this
-  fixed helper, no shell or generic commands. Use a clean user without
+  Exact allowed arguments are state, restart, key-state, key-enroll,
+  key-revoke and read-logs, all to this fixed helper, no shell or generic
+  commands. `read-logs` accepts only bounded JSON selectors and reads
+  fixed log sources; it never accepts a path or unit name from the caller.
+  Use a clean user without
   other sudo rules; validate with sudo -l -U mcpz-agent.
 - Add the provided sshd Match block at the **end** of reviewed
   sshd_config (not ahead of global-only directives); ensure global

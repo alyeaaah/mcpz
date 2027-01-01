@@ -151,6 +151,20 @@ def read_proof():
     raise ValueError("Proof too large")
 
 
+def read_logs():
+    """Run the root-owned, fixed-source read-only collector."""
+    request = sys.stdin.buffer.read(1025)
+    if len(request) > 1024:
+        return 64
+    result = subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/mcpz/read_logs.py"],
+                            input=request, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=15, env=ENV)
+    if len(result.stdout) > 512 * 1024:
+        return 65
+    sys.stdout.buffer.write(result.stdout)
+    return result.returncode
+
+
 def main(argv):
     if os.geteuid() != 0:
         return 64
@@ -165,6 +179,8 @@ def main(argv):
         if argv == ["key-state"]:
             print(key_state_digest())
             return 0
+        if argv == ["read-logs"]:
+            return read_logs()
         if len(argv) != 1 or argv[0] not in {"restart", "key-enroll", "key-revoke"}:
             return 64
         operation = argv[0]

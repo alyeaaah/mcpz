@@ -74,6 +74,19 @@ class McpService:
         return self.jobs.submit(host, "host.health", {"check": check}, idempotency_key)
 
     @audited
+    def read_logs(self, host: str, source: str, lines: int = 100,
+                  since: int | None = None, before_us: int | None = None,
+                  cursor: str | None = None) -> dict:
+        args = {"source": source, "lines": lines}
+        if since is not None:
+            args["since"] = since
+        if before_us is not None:
+            args["before_us"] = before_us
+        if cursor is not None:
+            args["cursor"] = cursor
+        return self.session_manager.execute_operation(host, "logs.read", args)
+
+    @audited
     def plan_operation(self, host: str, operation: str, service: str) -> dict:
         return self.approvals.preview(host, operation, {"service": service})
 

@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import logging
 import posixpath
 import os
@@ -19,9 +20,10 @@ from typing import Dict, List
 
 from ssh_mcp_bridge.core.ssh_session import OutcomeUnknown, SshSession, fingerprint, load_private_key
 from ssh_mcp_bridge.models.config import Config
-from ssh_mcp_bridge.models.policy import HealthArgs, Policy, PolicyDenied
+from ssh_mcp_bridge.models.policy import HealthArgs, LogArgs, Policy, PolicyDenied
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.keys import KeyStore
+from ssh_mcp_bridge.storage.redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +99,46 @@ class SshSessionManager:
     def execute_operation(self, host: str, operation: str, args: dict, *, cancel=None) -> dict:
         """The only supported execution entry; re-authorize at SSH boundary."""
         validated = self.policy.authorize(current_subject.get(), host, operation, args)
+        if operation == "logs.read":
+            if not isinstance(validated, LogArgs):
+                raise PolicyDenied("Operation denied by policy")
+            config = self.config.get_host(host)
+            if config is None or config.execution_mode != "exec":
+                raise PolicyDenied("Operation denied by policy")
+            request = json.dumps(validated.model_dump(), sort_keys=True, separators=(",", ":")).encode()
+            with self._operation_slot(host):
+                result = self._get_or_create_session(host).execute_command(
+                    "mcpz-log-v1", cancel=cancel, input_data=request
+                )
+            if result.exit_status != 0 or result.truncated:
+                raise PolicyDenied("Log source unavailable or response exceeded limits")
+            try:
+                payload = json.loads(result.output)
+                if (not isinstance(payload, dict) or set(payload) != {"records", "next_before_us", "next_cursor", "truncated"}
+                        or not isinstance(payload["records"], list) or len(payload["records"]) > validated.lines
+                        or type(payload["truncated"]) is not bool
+                        or (payload["next_before_us"] is not None and type(payload["next_before_us"]) is not int)
+                        or (payload["next_cursor"] is not None
+                            and (validated.source not in {"nginx_access", "nginx_error"}
+                                 or not isinstance(payload["next_cursor"], str)
+                                 or not re.fullmatch(r"f:[0-9]{1,20}", payload["next_cursor"])))
+                        or (payload["next_before_us"] is not None
+                            and validated.source not in {"mcpz", "docker"})):
+                    raise ValueError
+                records = []
+                for record in payload["records"]:
+                    if (not isinstance(record, dict) or set(record) != {"timestamp_us", "message"}
+                            or type(record["timestamp_us"]) is not int or record["timestamp_us"] < 0
+                            or not isinstance(record["message"], str)):
+                        raise ValueError
+                    records.append({"timestamp_us": record["timestamp_us"],
+                                    "message": redact(record["message"][:4096]),
+                                    "untrusted": True})
+                return {"host": host, "source": validated.source, "records": records,
+                        "next_before_us": payload["next_before_us"], "next_cursor": payload["next_cursor"],
+                        "truncated": payload["truncated"]}
+            except (ValueError, TypeError, json.JSONDecodeError):
+                raise PolicyDenied("Log source returned an invalid response") from None
         if operation != "host.health" or not isinstance(validated, HealthArgs):
             raise PolicyDenied("Operation denied by policy")
         config = self.config.get_host(host)
