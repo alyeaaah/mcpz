@@ -128,3 +128,72 @@ def test_gateway_approved_adapter_signs_bound_proof(tmp_path, monkeypatch):
     finally:
         current_subject.reset(reset)
         service.jobs.stop()
+
+
+def test_target_key_update_atomic_backup_and_replacement(tmp_path, monkeypatch):
+    helper = load("privileged")
+    auth_dir, state = tmp_path / "auth", tmp_path / "state"
+    auth_dir.mkdir(mode=0o700)
+    state.mkdir(mode=0o700)
+    auth = auth_dir / "mcpz-agent"
+    def blob():
+        return Ed25519PrivateKey.generate().public_key().public_bytes(
+            serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode().split()[1]
+    old, new = blob(), blob()
+    original = ("restrict ssh-ed25519 " + old + "\n").encode()
+    auth.write_bytes(original)
+    monkeypatch.setattr(helper, "AUTH_FILE", auth)
+    monkeypatch.setattr(helper, "STATE", state)
+    monkeypatch.setattr(helper, "private_regular", lambda *a, **kw: None)
+    with pytest.raises(ValueError):
+        helper.update_authorized("key-revoke", [old, new], "a"*32)
+    assert auth.read_bytes() == original
+    helper.update_authorized("key-enroll", [new], "b"*32)
+    assert old.encode() in auth.read_bytes() and new.encode() in auth.read_bytes()
+    assert (state / ("b"*32 + ".authorized.bak")).read_bytes() == original
+    helper.update_authorized("key-revoke", [old, new], "c"*32)
+    assert old.encode() not in auth.read_bytes() and new.encode() in auth.read_bytes()
+    assert old.encode() in (state / ("c"*32 + ".authorized.bak")).read_bytes()
+    assert auth.stat().st_mode & 0o777 == 0o644
+
+
+def test_signed_key_update_binds_public_material_and_preserves_old(tmp_path, monkeypatch):
+    helper = load("privileged")
+    config, state, auth_dir = (tmp_path / name for name in ("config", "state", "auth"))
+    for path in (config, state, auth_dir):
+        path.mkdir(mode=0o700)
+    signer = Ed25519PrivateKey.generate()
+    (config / "approval-public.pem").write_bytes(signer.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    (config / "target-alias").write_text("fixture")
+    def blob():
+        return Ed25519PrivateKey.generate().public_key().public_bytes(
+            serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode().split()[1]
+    old, new = blob(), blob()
+    auth = auth_dir / "mcpz-agent"
+    auth.write_text("restrict ssh-ed25519 " + old + "\n")
+    monkeypatch.setattr(helper, "CONFIG", config)
+    monkeypatch.setattr(helper, "STATE", state)
+    monkeypatch.setattr(helper, "AUTH_FILE", auth)
+    monkeypatch.setattr(helper.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(helper, "private_regular", lambda *a, **kw: None)
+    expiry = str(int(time.time())+100)
+    baseline = helper.key_state_digest()
+    job = "a"*32
+    proof = [baseline, job, expiry, new, signer.sign(
+        helper.signed_message("fixture", baseline, job, expiry, "key-enroll", [new])).hex()]
+    monkeypatch.setattr(helper, "read_proof", lambda: proof)
+    wrong = proof[3]
+    proof[3] = blob()
+    assert helper.main(["key-enroll"]) != 0
+    assert old in auth.read_text() and new not in auth.read_text()
+    proof[3] = wrong
+    assert helper.main(["key-enroll"]) == 0
+    assert old in auth.read_text() and new in auth.read_text()
+    assert helper.main(["key-enroll"]) != 0
+    baseline = helper.key_state_digest()
+    job = "b"*32
+    proof[:] = [baseline, job, expiry, old, new, signer.sign(
+        helper.signed_message("fixture", baseline, job, expiry, "key-revoke", [old, new])).hex()]
+    assert helper.main(["key-revoke"]) == 0
+    assert old not in auth.read_text() and new in auth.read_text()

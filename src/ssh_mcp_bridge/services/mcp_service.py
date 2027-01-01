@@ -11,6 +11,7 @@ from ssh_mcp_bridge.services.jobs import JobRunner
 from ssh_mcp_bridge.services.approvals import ApprovalService
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import StateStore
+from ssh_mcp_bridge.storage.keys import KeyStore
 
 logger = logging.getLogger(__name__)
 
@@ -53,12 +54,14 @@ class McpService:
         """
         self.session_manager = session_manager
         self.state = state
+        self.key_store = KeyStore(state)
+        self.session_manager.key_store = self.key_store
         self.jobs = JobRunner(session_manager, state)
         self.approvals = ApprovalService(session_manager, state, self.jobs)
 
     def visible_tools(self, subject: str | None) -> set[str]:
         tools = self.session_manager.policy.visible_tools(subject)
-        if "host_health" in tools or "plan_operation" in tools:
+        if tools & {"host_health", "plan_operation", "plan_key_rotation"}:
             tools.update({"job_status", "cancel_job"})
         return tools
 
@@ -73,6 +76,13 @@ class McpService:
     @audited
     def plan_operation(self, host: str, operation: str, service: str) -> dict:
         return self.approvals.preview(host, operation, {"service": service})
+
+    @audited
+    def plan_key_rotation(self, host: str, operation: str, key_id: str, replacement_id: str | None = None) -> dict:
+        args = {"key_id": key_id}
+        if replacement_id is not None:
+            args["replacement_id"] = replacement_id
+        return self.approvals.preview(host, operation, args)
 
     def job_status(self, job_id: str) -> dict:
         return self.jobs.status(job_id)

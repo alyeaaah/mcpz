@@ -21,6 +21,7 @@ from ssh_mcp_bridge.core.ssh_session import OutcomeUnknown, SshSession, fingerpr
 from ssh_mcp_bridge.models.config import Config
 from ssh_mcp_bridge.models.policy import HealthArgs, Policy, PolicyDenied
 from ssh_mcp_bridge.storage.identity import current_subject
+from ssh_mcp_bridge.storage.keys import KeyStore
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class SshSessionManager:
     def __init__(self, config: Config):
         self.config = config
         self.policy = Policy(config)
+        self.key_store: KeyStore | None = None
         self.operation_locks = {host.name: threading.Lock() for host in config.hosts}
         self.sessions: Dict[str, List[SshSession]] = defaultdict(list)
         self.lock = threading.RLock()
@@ -108,14 +110,31 @@ class SshSessionManager:
         return {"host": host, "check": validated.check, "healthy": result.exit_status == 0,
                 "exit_code": result.exit_status, "truncated": getattr(result, "truncated", False)}
 
+    def _rotation_fields(self, config, operation, args):
+        if self.key_store is None:
+            raise PolicyDenied("Key store unavailable")
+        if operation == "key.enroll":
+            new = self.key_store.ssh_key(args["key_id"], config.name, "pending")
+            return [new["public_key"].split()[1]]
+        old = self.key_store.ssh_key(args["key_id"], config.name, "active")
+        replacement = self.key_store.ssh_key(args["replacement_id"], config.name, "active")
+        if (args["key_id"] == args["replacement_id"] or not replacement["verified_at"]
+                or Path(config.private_key_path) != self.key_store.path(args["replacement_id"])):
+            raise PolicyDenied("Test and select replacement before revoking old key")
+        self.key_store.verify_target(config, args["replacement_id"])
+        return [old["public_key"].split()[1], replacement["public_key"].split()[1]]
+
     def preview_write_precondition(self, host: str, operation: str, args: dict):
         self.policy.authorize_plan(current_subject.get(), host, operation, args)
         config = self.config.get_host(host)
-        if (config is None or not config.privileged_operations or operation != "service.restart"
+        if (config is None or not config.privileged_operations or operation not in {"service.restart", "key.enroll", "key.revoke"}
                 or not self.config.security.approval_signing_key_path):
             return None
+        if operation != "service.restart":
+            self._rotation_fields(config, operation, args)
         with self._operation_slot(host):
-            result = self._get_or_create_session(host).execute_command("mcpz-state-v1")
+            result = self._get_or_create_session(host).execute_command(
+                "mcpz-state-v1" if operation == "service.restart" else "mcpz-key-state-v1")
         if result.exit_status != 0 or result.truncated or not re.fullmatch(r"[a-f0-9]{64}", result.output):
             raise PolicyDenied("Target precondition unavailable")
         return result.output
@@ -146,7 +165,7 @@ class SshSessionManager:
         with state.transaction() as conn:
             plan = validate_consumed_job(conn, self, job_id, subject, host, operation, args)
         config = self.config.get_host(host)
-        if (config is None or not config.privileged_operations or operation != "service.restart"
+        if (config is None or not config.privileged_operations or operation not in {"service.restart", "key.enroll", "key.revoke"}
                 or preconditions != plan["preconditions"] or not self.config.security.approval_signing_key_path):
             raise PolicyDenied("Write adapter unavailable")
         expected = preconditions["target_state"]
@@ -156,15 +175,27 @@ class SshSessionManager:
         key = self._approval_signer()
         job = uuid.UUID(job_id).hex
         expiry = str(plan["expires_at"])
-        message = f"mcpz-restart-v1\n{host}\n{expected}\n{job}\n{expiry}\n".encode("ascii")
+        op = {"service.restart": "restart", "key.enroll": "key-enroll", "key.revoke": "key-revoke"}[operation]
+        fields = [] if operation == "service.restart" else self._rotation_fields(config, operation, args)
+        message = ("\n".join([f"mcpz-{op}-v1", host, expected, job, expiry, *fields]) + "\n").encode("ascii")
         signature = key.sign(message).hex()
         self.policy.authorize_write(subject, host, operation, args)
         with self._operation_slot(host):
             self.policy.authorize_write(subject, host, operation, args)
             result = self._get_or_create_session(host).execute_command(
-                "mcpz-restart-v1", input_data=f"{expected} {job} {expiry} {signature}".encode("ascii"), cancel=cancel)
+                f"mcpz-{op}-v1", input_data=" ".join([expected, job, expiry, *fields, signature]).encode("ascii"), cancel=cancel)
         if result.exit_status == 76:
-            raise OutcomeUnknown("Restart outcome unknown")
+            raise OutcomeUnknown("Privileged outcome unknown")
+        if result.exit_status == 0 and operation != "service.restart":
+            if self.key_store is None:
+                raise OutcomeUnknown("Key update metadata unavailable")
+            try:
+                if operation == "key.enroll":
+                    self.key_store.verify_target(config, args["key_id"])
+                else:
+                    self.key_store.mark_revoked(args["key_id"])
+            except Exception:
+                raise OutcomeUnknown("Key update applied, verification or metadata uncertain; keep existing access") from None
         return {"exit_code": result.exit_status, "truncated": result.truncated}
 
     def execute_command(self, *args, **kwargs):

@@ -1,11 +1,13 @@
 #!/usr/bin/python3 -I
 """Root-owned narrowly scoped helper; no shell, arbitrary unit or arguments."""
+import base64
 import fcntl
 import hashlib
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 import select
 import subprocess
 import sys
@@ -16,6 +18,7 @@ CONFIG = Path("/etc/mcpz")
 STATE = Path("/var/lib/mcpz-target")
 SYSTEMCTL = "/usr/bin/systemctl"
 UNIT = "mcpz-managed.service"
+AUTH_FILE = Path("/etc/ssh/authorized_keys/mcpz-agent")
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "SYSTEMD_PAGER": "cat"}
 
 
@@ -41,8 +44,83 @@ def state_digest():
     return hashlib.sha256(result.stdout).hexdigest()
 
 
-def signed_message(alias, expected, job, expiry):
-    return f"mcpz-restart-v1\n{alias}\n{expected}\n{job}\n{expiry}\n".encode("ascii")
+def signed_message(alias, expected, job, expiry, operation="restart", fields=()):
+    return ("\n".join([f"mcpz-{operation}-v1", alias, expected, job, expiry, *fields]) + "\n").encode("ascii")
+
+
+def public_blob(value):
+    if not re.fullmatch(r"[A-Za-z0-9+/=]{68}", value):
+        raise ValueError("Invalid public key")
+    blob = base64.b64decode(value, validate=True)
+    if (len(blob) != 51 or blob[:4] != struct.pack(">I", 11) or blob[4:15] != b"ssh-ed25519"
+            or blob[15:19] != struct.pack(">I", 32) or base64.b64encode(blob).decode() != value):
+        raise ValueError("Invalid Ed25519 key")
+    return value
+
+
+def authorized_entries():
+    private_regular(AUTH_FILE.parent, directory=True)
+    private_regular(AUTH_FILE)
+    data = AUTH_FILE.read_bytes()
+    if not data or len(data) > 65536:
+        raise ValueError("Invalid authorized key size")
+    entries = []
+    for line in data.decode("ascii").splitlines():
+        fields = line.split()
+        if len(fields) < 3 or fields[:2] != ["restrict", "ssh-ed25519"]:
+            raise ValueError("Unexpected authorized key options")
+        entries.append((public_blob(fields[2]), line))
+    if len({blob for blob, _ in entries}) != len(entries):
+        raise ValueError("Duplicate authorized key")
+    return data, entries
+
+
+def key_state_digest():
+    data, _ = authorized_entries()
+    return hashlib.sha256(data).hexdigest()
+
+
+def update_authorized(operation, fields, job):
+    data, entries = authorized_entries()
+    public = public_blob(fields[0])
+    existing = {blob for blob, _ in entries}
+    if operation == "key-enroll":
+        if public in existing:
+            raise ValueError("Key already installed")
+        entries.append((public, "restrict ssh-ed25519 " + public))
+    else:
+        replacement = public_blob(fields[1])
+        if replacement == public or replacement not in existing or public not in existing or len(existing) < 2:
+            raise ValueError("Replacement required before revoke")
+        entries = [(blob, line) for blob, line in entries if blob != public]
+    backup = STATE / (job + ".authorized.bak")
+    fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    directory = os.open(STATE, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=AUTH_FILE.parent, delete=False) as handle:
+            tmp = Path(handle.name)
+            os.fchmod(handle.fileno(), 0o644)
+            handle.write(("\n".join(line for _, line in entries) + "\n").encode("ascii"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, AUTH_FILE)
+        directory = os.open(AUTH_FILE.parent, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def check_signature(message, signature):
@@ -84,9 +162,20 @@ def main(argv):
         if argv == ["state"]:
             print(state_digest())
             return 0
-        if argv != ["restart"]:
+        if argv == ["key-state"]:
+            print(key_state_digest())
+            return 0
+        if len(argv) != 1 or argv[0] not in {"restart", "key-enroll", "key-revoke"}:
             return 64
-        expected, job, expiry, signature = read_proof()
+        operation = argv[0]
+        proof = read_proof()
+        field_count = {"restart": 0, "key-enroll": 1, "key-revoke": 2}[operation]
+        if len(proof) != 4 + field_count:
+            return 64
+        expected, job, expiry = proof[:3]
+        fields, signature = proof[3:-1], proof[-1]
+        for field in fields:
+            public_blob(field)
         if (not re.fullmatch(r"[a-f0-9]{64}", expected) or not re.fullmatch(r"[a-f0-9]{32}", job)
                 or not re.fullmatch(r"[0-9]{10}", expiry) or not re.fullmatch(r"[a-f0-9]{128}", signature)):
             return 64
@@ -97,11 +186,12 @@ def main(argv):
             return 64
         if not int(time.time()) < int(expiry) <= int(time.time()) + 300 or os.path.lexists(CONFIG / "STOP_WRITES"):
             return 65
-        check_signature(signed_message(alias, expected, job, expiry), signature)
+        check_signature(signed_message(alias, expected, job, expiry, operation, fields), signature)
         lock = os.open(STATE / "restart.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if state_digest() != expected or os.path.lexists(CONFIG / "STOP_WRITES") or int(expiry) <= int(time.time()):
+            actual = state_digest() if operation == "restart" else key_state_digest()
+            if actual != expected or os.path.lexists(CONFIG / "STOP_WRITES") or int(expiry) <= int(time.time()):
                 return 65
             # Root-only one-use marker is durable BEFORE attempting restart.
             marker = os.open(STATE / job, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -114,6 +204,12 @@ def main(argv):
                 os.fsync(directory)
             finally:
                 os.close(directory)
+            if operation != "restart":
+                try:
+                    update_authorized(operation, fields, job)
+                    return 0
+                except (OSError, ValueError):
+                    return 76
             try:
                 result = subprocess.run([SYSTEMCTL, "restart", "--no-ask-password", UNIT], timeout=10,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)

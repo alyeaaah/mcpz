@@ -4,7 +4,7 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
 class PolicyDenied(ValueError):
@@ -21,6 +21,15 @@ class RestartArgs(BaseModel):
     service: Literal["mcpz"]
 
 
+class EnrollKeyArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    key_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+
+
+class RevokeKeyArgs(EnrollKeyArgs):
+    replacement_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+
+
 @dataclass(frozen=True)
 class Operation:
     risk: Literal["read", "write", "high"]
@@ -33,6 +42,8 @@ CATALOG = {
     "host.health": Operation("read", HealthArgs, frozenset({"viewer", "operator"}), True),
     # Write dispatch still requires approval, target opt-in, signer and kill switch.
     "service.restart": Operation("high", RestartArgs, frozenset({"operator"}), True),
+    "key.enroll": Operation("high", EnrollKeyArgs, frozenset({"operator"}), True),
+    "key.revoke": Operation("high", RevokeKeyArgs, frozenset({"operator"}), True),
 }
 
 
@@ -84,8 +95,10 @@ class Policy:
         result = {"list_hosts"}
         if any(self.permits(subject, h.name, "host.health") for h in self.config.hosts):
             result.add("host_health")
-        if any(self.can_plan(subject, h.name, op) for h in self.config.hosts for op in CATALOG):
+        if any(self.can_plan(subject, h.name, "service.restart") for h in self.config.hosts):
             result.add("plan_operation")
+        if any(self.can_plan(subject, h.name, op) for h in self.config.hosts for op in ("key.enroll", "key.revoke")):
+            result.add("plan_key_rotation")
         return result
 
     def authorize(self, subject: str | None, host: str, operation: str, args: dict) -> BaseModel:

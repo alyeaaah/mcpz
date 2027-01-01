@@ -69,6 +69,10 @@ class GrantDiscovery(Middleware):
         elif name == "plan_operation":
             valid = (set(args) == {"host", "operation", "service_name"} and isinstance(args.get("host"), str)
                      and args.get("operation") == "service.restart" and args.get("service_name") == "mcpz")
+        elif name == "plan_key_rotation":
+            valid = (set(args) <= {"host", "operation", "key_id", "replacement_id"}
+                     and isinstance(args.get("host"), str) and isinstance(args.get("key_id"), str)
+                     and args.get("operation") in ("key.enroll", "key.revoke"))
         elif name in {"job_status", "cancel_job"}:
             valid = set(args) == {"job_id"} and isinstance(args.get("job_id"), str)
         else:
@@ -137,6 +141,13 @@ def create_mcp_server(
     def plan_operation(host: str, operation: Literal["service.restart"], service_name: Literal["mcpz"]) -> dict:
         """Create an immutable preview; never grants approval or executes."""
         return service.plan_operation(host, operation, service_name)
+
+    @mcp.tool()
+    @visible_errors
+    def plan_key_rotation(host: str, operation: Literal["key.enroll", "key.revoke"], key_id: str,
+                          replacement_id: str | None = None) -> dict:
+        """Plan a scoped public-key update; requires independent operator approval."""
+        return service.plan_key_rotation(host, operation, key_id, replacement_id)
 
     @mcp.tool()
     @visible_errors

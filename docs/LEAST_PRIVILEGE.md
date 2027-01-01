@@ -4,8 +4,7 @@ The gateway is never remotely root and must never mount the Docker
 socket, join a Docker group, share a whole host SSH directory, run a
 privileged container or obtain broad sudo. Package installs, arbitrary
 scripts, Docker build/run/exec, host mounts/namespaces and arbitrary
-systemctl unit names are not supported operations. The only privileged
-adapter is a fixed restart of a reviewed local service unit named
+systemctl unit names are not supported operations. Privileged adapters are approved SSH key enrollment/revocation and a fixed restart of a reviewed local service unit named
 mcpz-managed.service. Every target must independently opt in.
 
 ## Install offline as the VPS operator
@@ -22,7 +21,7 @@ or subsequently authorized target:
   systemctl fixture stub on any real server.
 - Install mcpz-agent.sudoers as root:root 0440 at
   /etc/sudoers.d/mcpz-agent; validate via visudo -cf /etc/sudoers.
-  Exact allowed arguments are only state and restart, both to this
+  Exact allowed arguments are state, restart, key-state, key-enroll and key-revoke, all to this
   fixed helper, no shell or generic commands. Use a clean user without
   other sudo rules; validate with sudo -l -U mcpz-agent.
 - Add the provided sshd Match block at the **end** of reviewed
@@ -94,5 +93,5 @@ installs the same root helper, sudoers and SSH match rules in an
 internal Docker network, a **synthetic** systemctl implementation
 and ephemeral keys. Assert approved restart changes counter once,
 reject injection, raw sudo/Docker/SFTP/forwarding, invalid/replayed
-proof and revoked credential. No real VPS, workload or production
+proof and revoked credential. Approved key rotation additionally tests a fresh new-key connection before revoke; see [key lifecycle](KEY_LIFECYCLE.md). No real VPS, workload or production
 deployment is used.
