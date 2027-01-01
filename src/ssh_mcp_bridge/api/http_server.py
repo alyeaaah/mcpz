@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse
 
 from ssh_mcp_bridge.api.identity import SubjectJWTVerifier, require_https_url
 from ssh_mcp_bridge.api.mcp_server import create_mcp_server
+from ssh_mcp_bridge.api.operator_approval import register_operator_approval
 from ssh_mcp_bridge.api.rate_limiter import SlidingWindowRateLimiter
 from ssh_mcp_bridge.models.config import ServerConfig
 from ssh_mcp_bridge.services.mcp_service import McpService
@@ -388,6 +389,21 @@ def create_http_server(
             raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except Exception as error:
             raise _internal_server_error("Host health", error) from None
+
+    class PlanRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        host: str
+        operation: Literal["service.restart"]
+        service: Literal["mcpz"]
+
+    @app.post("/api/v1/plans", dependencies=[Depends(verify_authentication)])
+    async def plan_operation(request: PlanRequest):
+        try:
+            return service.plan_operation(request.host, request.operation, request.service)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
+
+    register_operator_approval(app, service, server_config)
 
     @app.get("/api/v1/jobs/{job_id}", dependencies=[Depends(verify_authentication)])
     async def job_status(job_id: str):

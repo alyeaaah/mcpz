@@ -1,4 +1,6 @@
 """Closed operation catalog and subject/host authorization."""
+import os
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Literal
 
@@ -56,7 +58,7 @@ class Grant:
             raise ValueError("Unknown grant operation")
         if len(set(self.operations)) != len(self.operations):
             raise ValueError("Duplicate grant operation")
-        if any(self.role not in CATALOG[op].roles for op in self.operations):
+        if any(self.role not in CATALOG[op].roles and not (self.role == "approver" and CATALOG[op].risk != "read") for op in self.operations):
             raise ValueError("Grant role cannot perform operation")
         object.__setattr__(self, "operations", tuple(self.operations))
 
@@ -69,18 +71,21 @@ class Policy:
         definition = CATALOG.get(operation)
         return bool(subject and definition and definition.enabled
                     and self.config.get_host(host)
+                    and definition.risk == "read"
                     and any(grant.subject == subject and grant.host == host
                             and grant.role in definition.roles and operation in grant.operations
                             for grant in self.config.grants))
 
     def visible_hosts(self, subject: str | None) -> list[str]:
         return [host.name for host in self.config.hosts
-                if any(self.permits(subject, host.name, op) for op in CATALOG)]
+                if any(self.permits(subject, host.name, op) or self.can_plan(subject, host.name, op) for op in CATALOG)]
 
     def visible_tools(self, subject: str | None) -> set[str]:
         result = {"list_hosts"}
         if any(self.permits(subject, h.name, "host.health") for h in self.config.hosts):
             result.add("host_health")
+        if any(self.can_plan(subject, h.name, op) for h in self.config.hosts for op in CATALOG):
+            result.add("plan_operation")
         return result
 
     def authorize(self, subject: str | None, host: str, operation: str, args: dict) -> BaseModel:
@@ -90,3 +95,30 @@ class Policy:
             return CATALOG[operation].args.model_validate(args)
         except ValidationError:
             raise PolicyDenied("Invalid operation arguments") from None
+
+    def can_plan(self, subject: str | None, host: str, operation: str) -> bool:
+        definition = CATALOG.get(operation)
+        return bool(subject and definition and definition.risk != "read" and self.config.get_host(host)
+                    and any(g.subject == subject and g.host == host and g.role in definition.roles
+                            and operation in g.operations for g in self.config.grants))
+
+    def can_approve(self, subject: str | None, host: str, operation: str) -> bool:
+        definition = CATALOG.get(operation)
+        return bool(subject and definition and definition.risk != "read" and self.config.get_host(host)
+                    and any(g.subject == subject and g.host == host and g.role == "approver"
+                            and operation in g.operations for g in self.config.grants))
+
+    def authorize_plan(self, subject: str | None, host: str, operation: str, args: dict) -> BaseModel:
+        if not self.can_plan(subject, host, operation):
+            raise PolicyDenied("Operation denied by policy")
+        try:
+            return CATALOG[operation].args.model_validate(args)
+        except ValidationError:
+            raise PolicyDenied("Invalid operation arguments") from None
+
+    def authorize_write(self, subject: str | None, host: str, operation: str, args: dict) -> BaseModel:
+        stop_path = Path(self.config.security.state_path).expanduser().parent / "STOP_WRITES"
+        if (not self.config.security.writes_enabled or os.path.lexists(stop_path)
+                or not CATALOG.get(operation) or not CATALOG[operation].enabled):
+            raise PolicyDenied("Write operation is disabled")
+        return self.authorize_plan(subject, host, operation, args)

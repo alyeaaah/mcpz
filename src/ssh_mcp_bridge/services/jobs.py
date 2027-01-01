@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
 from ssh_mcp_bridge.core.ssh_session import ExecutionCancelled, OutcomeUnknown, SshConnectionError
 from ssh_mcp_bridge.models.policy import PolicyDenied
+from ssh_mcp_bridge.services.approvals import canonical, validate_consumed_job
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import StateStore, actor_reference
 
@@ -86,6 +87,12 @@ class JobRunner:
             self.pool.submit(self._run, job_id, subject, host, operation, validated.model_dump(), event)
             return self._project(row)
 
+    def dispatch_approved(self, job_id, requester, host, operation, args):
+        # Only an already-persisted, atomically consumed plan can pass _run.
+        event = threading.Event()
+        self.active[job_id] = event
+        self.pool.submit(self._run, job_id, requester, host, operation, args, event)
+
     def _run(self, job_id, subject, host, operation, args, event):
         reset = current_subject.set(subject)
         try:
@@ -99,7 +106,20 @@ class JobRunner:
                 if event.is_set():
                     outcome = "cancelled"
                 else:
-                    result = self.manager.execute_operation(host, operation, args, cancel=event)
+                    with self.state.transaction() as conn:
+                        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                        if (row is None or row["actor"] != actor_reference(subject) or row["host"] != host
+                                or row["operation"] != operation or row["args_json"] != canonical(args)):
+                            raise PolicyDenied("Job binding mismatch")
+                        approved = row["plan_id"] is not None
+                        payload = validate_consumed_job(conn, self.manager, job_id, subject, host, operation, args) if approved else None
+                    if approved:
+                        if payload is None or self.manager.preview_write_precondition(host, operation, args) != payload["preconditions"]["target_state"]:
+                            raise PolicyDenied("Target precondition changed")
+                        result = self.manager.execute_approved_operation(host, operation, args,
+                            preconditions=payload["preconditions"], cancel=event)
+                    else:
+                        result = self.manager.execute_operation(host, operation, args, cancel=event)
                     code, truncated = result["exit_code"], result["truncated"]
                     outcome = "succeeded" if code == 0 else "failed"
             except (PolicyDenied, SshConnectionError):
@@ -131,7 +151,7 @@ class JobRunner:
             raise PolicyDenied("Job unavailable") from None
         with self.lock, self.state.transaction() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id=? AND actor=?", (job_id, actor_reference(subject))).fetchone()
-            if not row or not self.manager.policy.permits(subject, row["host"], row["operation"]):
+            if not row or not (self.manager.policy.permits(subject, row["host"], row["operation"]) or self.manager.policy.can_plan(subject, row["host"], row["operation"])):
                 raise PolicyDenied("Job unavailable")
             if cancel and row["state"] in {"queued", "running"}:
                 conn.execute("UPDATE jobs SET cancel_requested=1,state=CASE WHEN state='queued' THEN 'cancelled' ELSE state END,updated_at=? WHERE id=?",
