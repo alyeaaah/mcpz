@@ -50,18 +50,25 @@ address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{
 docker exec "$name" sed -i "s/@ADDRESS@/$address/" /etc/mcpz/operations.json
 docker cp -q "$work/ca.crt" "$name:/usr/local/share/ca-certificates/fixture-ca.crt"
 docker exec "$name" update-ca-certificates >/dev/null 2>&1
+docker exec "$name" bash /usr/local/bin/git-server start
 smoke() {
   docker run --rm --network "$name" --user "$(id -u):$(id -g)" -e PYTHONPATH=/app/src:/fixture \
     --mount "type=bind,src=$work,dst=/keys,readonly" \
     --mount "type=bind,src=$PWD/ci/operations-fixture,dst=/fixture,readonly" \
     --entrypoint python mcpz-ci:local "/fixture/smoke_$1.py"
 }
-for suite in ${*:-system docker_install nginx tls}; do
+for suite in ${*:-system docker_install nginx tls git}; do
   if [ "$suite" = tls ]; then  # The manual operator step: registering the ACME account.
     docker exec "$name" certbot register --non-interactive --agree-tos --register-unsafely-without-email \
       --server "https://$ca_host/directory" >/dev/null 2>&1 || { docker logs "$name-ca" | tail -20; exit 1; }
   fi
-  smoke "$suite"
+  if [ "$suite" = git ]; then  # Drives both sides: gateway plans and remote repository events.
+    smoke git_key; docker exec "$name" bash /usr/local/bin/git-server register app
+    smoke git; docker exec "$name" bash /usr/local/bin/git-server attack
+    smoke git_attack; docker exec "$name" bash /usr/local/bin/git-server verify
+  else
+    smoke "$suite"
+  fi
 done
 docker exec "$name" sh -c 'find /etc/nginx -type f ! -name "mcpz-*" -exec sha256sum {} + | sort | diff /tmp/nginx-before -' \
   && echo "Operations fixture: unrelated Nginx files are byte-identical"

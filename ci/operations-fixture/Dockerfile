@@ -11,6 +11,10 @@ RUN for f in /usr/local/libexec/mcpz-src/*.py; do \
     install -m 0755 /usr/local/libexec/mcpz-src/dispatch.py /usr/local/libexec/mcpz/dispatch && \
     install -m 0755 /usr/local/libexec/mcpz-src/privileged.py /usr/local/libexec/mcpz/privileged && \
     rm -rf /usr/local/libexec/mcpz-src
+# Unprivileged Git account, plus a private SSH Git server that only offers upload-pack.
+RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin mcpz-git && \
+    useradd --create-home --shell /bin/sh git && passwd -d git
+COPY ci/operations-fixture/git-server.sh /usr/local/bin/git-server
 COPY ci/operations-fixture/systemctl.py /usr/bin/systemctl
 COPY ci/operations-fixture/operations.json /etc/mcpz/operations.json
 RUN chmod 0755 /usr/bin/systemctl && chmod 0600 /etc/mcpz/operations.json && \

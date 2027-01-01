@@ -10,6 +10,13 @@
     "ca": "staging",
     "public_addresses": ["192.0.2.10"]
   },
+  "repositories": {
+    "app": {
+      "url": "git@github.com:example/app.git",
+      "branches": ["main"],
+      "known_hosts": ["github.com ssh-ed25519 REPLACE_WITH_VERIFIED_HOST_KEY"]
+    }
+  },
   "docker_engine": {
     "versions": {
       "containerd.io": "REVIEWED-VERSION",

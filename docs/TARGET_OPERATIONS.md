@@ -255,3 +255,35 @@ from 30 days before expiry. Production CAs limit failed attempts per hour.
 
 Proxy access and error logs are available through the existing bounded
 `logs.read` operation when its policy allows those files.
+
+## Git repositories (#18)
+
+One-time operator steps on the target:
+
+1. Plan an approved install of `git`, then create the unprivileged account:
+   `sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin mcpz-git`.
+2. Add the repository to the `repositories` policy: an SSH URL, the allowed
+   branches and the server's host key. Verify the host key through a second
+   channel; [GitHub publishes its keys](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+3. Approve `git.deploy_key` with `create` and register the returned public key
+   on that one repository as a read-only deploy key.
+
+Then:
+
+- `git.fetch` clones or downloads one approved branch. Working files do not change.
+- `git.advance` moves a clean checkout to one exact fetched commit. The plan
+  lists the commits and files.
+- `git.status` shows the revision, local changes, fetched branches and public key.
+
+Refused: HTTPS, local and helper URLs, unlisted branches, revisions that are not
+on a fetched approved branch, rewritten remote history, anything but a
+fast-forward, and a checkout with local changes, which are never overwritten or
+stashed. A checkout whose `.git/config` contains anything beyond the expected
+settings is refused until an operator reviews it.
+
+Git runs as `mcpz-git` without system or user configuration. Hooks, submodules,
+filters, credential helpers and prompts are disabled, so Git LFS files stay as
+pointers. The private key stays under `/var/lib/mcpz-git/<name>/`, readable only
+by that account. Rotation replaces the key immediately: fetches fail until the
+new public key is registered, and you should then remove the old one. To undo an
+advance, deploy an earlier revision; the checkout itself only moves forward.

@@ -194,6 +194,28 @@ class CertificateArgs(Args):
     domain: Domain
 
 
+Repository = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,49}$", description="Repository name approved on the target")]
+Branch = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")]
+
+
+class RepositoryArgs(Args):
+    repository: Repository
+
+
+class DeployKeyArgs(Args):
+    repository: Repository
+    action: Literal["create", "rotate"]
+
+
+class FetchArgs(Args):
+    repository: Repository
+    branch: Branch
+
+
+class AdvanceArgs(FetchArgs):
+    revision: Annotated[str, Field(pattern=r"^[a-f0-9]{40}$", description="Exact fetched commit on the branch")]
+
+
 @dataclass(frozen=True)
 class TargetOperation:
     risk: Literal["read", "write", "high"]
@@ -252,6 +274,11 @@ TARGET_OPERATIONS: dict[str, TargetOperation] = {
     "tls.certificates": TargetOperation("read", NoArgs, "List certificate names, issuer and expiry; never key material."),
     "tls.certificate": TargetOperation(
         "high", CertificateArgs, "Plan issuing or renewing one certificate for an enabled managed site.", 420),
+    "git.status": TargetOperation("read", RepositoryArgs, "Show revision, local changes, fetched branches and public deploy key."),
+    "git.deploy_key": TargetOperation(
+        "high", DeployKeyArgs, "Plan creating or rotating a deploy key; only its public half is ever returned."),
+    "git.fetch": TargetOperation("write", FetchArgs, "Plan cloning or fetching one approved branch without changing files.", 300),
+    "git.advance": TargetOperation("high", AdvanceArgs, "Plan a fast-forward of a clean checkout to one exact commit.", 180),
 }
 
 
