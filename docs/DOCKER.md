@@ -30,7 +30,7 @@ The official Docker image is available at:
 
 ### Image Details
 
-- **Base Image**: python:3.12-slim
+- **Base Image**: Ubuntu 24.04 (pinned multi-platform digest), Python 3.12; signed APT security updates at build time, hash-pinned Python wheels
 - **User**: Non-root user `mcpuser` (UID 1000)
 - **Working Directory**: `/app`
 - **Exposed Port**: 8080

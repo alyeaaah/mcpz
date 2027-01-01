@@ -32,7 +32,7 @@ by the concurrency limits. Clients must retry; this is deliberate, not a queue.
 
 | Item | Why it is open |
 | --- | --- |
-| Operating system packages in the image | Trivy gate failed on the pinned Debian base in PR #43: 54 HIGH, 0 CRITICAL package findings, no fixed versions in scanner output. Official Python 3.12 slim tag still resolves to the pinned digest. Alpine is not a drop-in replacement: the locked pydantic-core binary wheel is unavailable for musllinux in the dependency preflight. Do not merge until remediated and rescanned. |
+| Operating system packages in the image | Trivy gate failed on the pinned Debian base in PR #43: 54 HIGH, 0 CRITICAL package findings, no fixed versions in scanner output. Official Python 3.12 slim tag still resolves to the pinned digest. Alpine is not a drop-in replacement: the locked pydantic-core binary wheel is unavailable for musllinux in the dependency preflight. Bookworm alternative had 88 HIGH and 2 CRITICAL, none with fixed versions. Candidate Ubuntu 24.04 base scan had 2 HIGH with fixed versions; the candidate Dockerfile applies signed security updates and requires a fresh full image scan. Do not merge until remediated and rescanned. |
 | Real identity provider | Sign-in was tested only against synthetic tokens and a fake provider |
 | ChatGPT and Claude connectors | Need the owner's accounts and a public address |
 | Gemini CLI and Claude Code | Connection only; no model called a tool |

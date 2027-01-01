@@ -23,8 +23,8 @@ import ops_docker as docker_ops  # noqa: E402
 import ops_docker_change as changes  # noqa: E402
 
 PREFIX = "mcpzit" + uuid.uuid4().hex[:8]
-BASE = "docker.io/library/python:3.12-slim@" + next(
-    line.split("@")[1].split()[0] for line in (ROOT / "Dockerfile").read_text().splitlines() if line.startswith("FROM"))
+# A disposable target workload fixture is independent of the gateway base.
+BASE = "docker.io/library/python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76"
 LABEL = f"{docker_ops.MANAGED}=true"
 
 
