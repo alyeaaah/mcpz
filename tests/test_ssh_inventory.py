@@ -133,3 +133,57 @@ def test_insecure_key_file_rejected_before_network(tmp_path, monkeypatch):
     monkeypatch.setattr(paramiko.SSHClient, "connect", lambda *a, **kw: pytest.fail("Unexpected SSH"))
     with pytest.raises(SshConnectionError):
         SshSession(host(private_key_path=str(path))).connect()
+
+
+def test_real_dual_streams_exceed_window_without_deadlock(tmp_path):
+    server_key = paramiko.RSAKey.generate(2048)
+    client_key = paramiko.RSAKey.generate(2048)
+    keyfile = tmp_path / "client"
+    client_key.write_private_key_file(str(keyfile))
+
+    class OutputServer(FixtureServer):
+        def check_channel_request(self, kind, chanid):
+            return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+        def check_channel_exec_request(self, channel, command):
+            def send():
+                try:
+                    for _ in range(48):
+                        channel.sendall(b"a"*32768)
+                        channel.sendall_stderr(b"b"*32768)
+                    channel.send_exit_status(0)
+                    channel.shutdown_write()
+                finally:
+                    channel.close()
+            threading.Thread(target=send, daemon=True).start()
+            return True
+
+    done = threading.Event()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        port = listener.getsockname()[1]
+
+        def serve():
+            conn, _ = listener.accept()
+            with paramiko.Transport(conn) as transport:
+                transport.add_server_key(server_key)
+                transport.start_server(server=OutputServer(client_key))
+                channel = transport.accept(5)
+                if channel is not None:
+                    done.wait(10)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        session = SshSession(host(host="127.0.0.1", port=port, private_key_path=str(keyfile),
+                                  host_key_fingerprint=fingerprint(server_key)))
+        try:
+            result = session.execute_command("/bin/true", timeout=8)
+            assert result.exit_status == 0 and result.truncated
+            assert len(result.output) <= 65537
+        finally:
+            session.close()
+            done.set()
+            thread.join(10)
+        assert not thread.is_alive()

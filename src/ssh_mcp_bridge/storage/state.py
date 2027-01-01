@@ -88,8 +88,12 @@ class StateStore:
                 for statement in SCHEMA:
                     conn.execute(statement)
                 conn.execute("PRAGMA user_version=1")
-            elif version != 1:
+            elif version not in {1, 2}:
                 raise ValueError("Unsupported security state schema")
+            if version < 2:
+                conn.execute("ALTER TABLE jobs ADD COLUMN args_json TEXT NOT NULL DEFAULT '{}' ")
+                conn.execute("ALTER TABLE jobs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1))")
+                conn.execute("PRAGMA user_version=2")
 
     def _connect(self) -> sqlite3.Connection:
         _private_file(self.path)

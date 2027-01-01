@@ -378,15 +378,30 @@ def create_http_server(
         model_config = ConfigDict(extra="forbid", strict=True)
         host: str
         check: Literal["ssh", "uptime"] = "ssh"
+        idempotency_key: str | None = None
 
     @app.post("/api/v1/host-health", dependencies=[Depends(verify_authentication)])
     async def host_health(request: HostHealthRequest):
         try:
-            return service.host_health(request.host, request.check)
+            return service.host_health(request.host, request.check, request.idempotency_key)
         except PolicyDenied:
             raise HTTPException(status_code=403, detail="Operation denied by policy") from None
         except Exception as error:
             raise _internal_server_error("Host health", error) from None
+
+    @app.get("/api/v1/jobs/{job_id}", dependencies=[Depends(verify_authentication)])
+    async def job_status(job_id: str):
+        try:
+            return service.job_status(job_id)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Job unavailable") from None
+
+    @app.post("/api/v1/jobs/{job_id}/cancel", dependencies=[Depends(verify_authentication)])
+    async def cancel_job(job_id: str):
+        try:
+            return service.cancel_job(job_id)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Job unavailable") from None
 
     @app.post("/api/v1/execute", dependencies=[Depends(verify_authentication)], include_in_schema=False)
     async def execute_command(request: ExecuteCommandRequest):

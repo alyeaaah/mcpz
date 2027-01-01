@@ -17,7 +17,7 @@ def test_local_grants_filter_tools_and_hosts(tmp_path, monkeypatch):
     mgr = SshSessionManager(config)
     calls = []
 
-    def execute(command):
+    def execute(command, **kwargs):
         calls.append(command)
         return SimpleNamespace(exit_status=0, output="untrusted output")
 
@@ -26,11 +26,18 @@ def test_local_grants_filter_tools_and_hosts(tmp_path, monkeypatch):
     mcp = create_mcp_server(service)
 
     async def exercise():
-        assert {t.name for t in await mcp.list_tools()} == {"list_hosts", "host_health"}
+        assert {t.name for t in await mcp.list_tools()} == {"list_hosts", "host_health", "job_status", "cancel_job"}
         result = await mcp.call_tool("host_health", {"host": "one", "check": "uptime"})
-        assert result.structured_content == {"host": "one", "check": "uptime", "healthy": True}
+        job = result.structured_content
+        for _ in range(100):
+            status = await mcp.call_tool("job_status", {"job_id": job["id"]})
+            if status.structured_content["state"] not in {"queued", "running"}:
+                break
+            await asyncio.sleep(0.01)
+        assert status.structured_content["state"] == "succeeded"
         config.grants.clear()
         assert {t.name for t in await mcp.list_tools()} == {"list_hosts"}
 
     asyncio.run(exercise())
+    service.jobs.stop()
     assert calls == ["/usr/bin/uptime"]

@@ -7,6 +7,7 @@ from typing import Dict, List
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
 from ssh_mcp_bridge.models.policy import PolicyDenied
+from ssh_mcp_bridge.services.jobs import JobRunner
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import StateStore
 
@@ -51,17 +52,27 @@ class McpService:
         """
         self.session_manager = session_manager
         self.state = state
+        self.jobs = JobRunner(session_manager, state)
 
     def visible_tools(self, subject: str | None) -> set[str]:
-        return self.session_manager.policy.visible_tools(subject)
+        tools = self.session_manager.policy.visible_tools(subject)
+        if "host_health" in tools:
+            tools.update({"job_status", "cancel_job"})
+        return tools
 
     @audited
     def list_hosts(self) -> List[Dict[str, str]]:
         return [{"name": alias} for alias in self.session_manager.policy.visible_hosts(current_subject.get())]
 
     @audited
-    def host_health(self, host: str, check: str = "ssh") -> dict:
-        return self.session_manager.execute_operation(host, "host.health", {"check": check})
+    def host_health(self, host: str, check: str = "ssh", idempotency_key: str | None = None) -> dict:
+        return self.jobs.submit(host, "host.health", {"check": check}, idempotency_key)
+
+    def job_status(self, job_id: str) -> dict:
+        return self.jobs.status(job_id)
+
+    def cancel_job(self, job_id: str) -> dict:
+        return self.jobs.status(job_id, cancel=True)
 
     @audited
     def execute_command(self, host: str, command: str):

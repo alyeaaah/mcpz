@@ -67,7 +67,7 @@ class SshSessionManager:
         """List all configured hosts."""
         return [{"name": host.name} for host in self.config.hosts]
 
-    def execute_operation(self, host: str, operation: str, args: dict) -> dict:
+    def execute_operation(self, host: str, operation: str, args: dict, *, cancel=None) -> dict:
         """The only supported execution entry; re-authorize at SSH boundary."""
         validated = self.policy.authorize(current_subject.get(), host, operation, args)
         if operation != "host.health" or not isinstance(validated, HealthArgs):
@@ -77,8 +77,10 @@ class SshSessionManager:
             raise PolicyDenied("Operation denied by policy")
         # No interpolation of user data into shell or argv.
         command = {"ssh": "/bin/true", "uptime": "/usr/bin/uptime"}[validated.check]
-        result = self._get_or_create_session(host).execute_command(command)
-        return {"host": host, "check": validated.check, "healthy": result.exit_status == 0}
+        session = self._get_or_create_session(host)
+        result = session.execute_command(command, cancel=cancel) if cancel is not None else session.execute_command(command)
+        return {"host": host, "check": validated.check, "healthy": result.exit_status == 0,
+                "exit_code": result.exit_status, "truncated": getattr(result, "truncated", False)}
 
     def execute_command(self, *args, **kwargs):
         raise PolicyDenied("Raw commands are disabled")

@@ -57,6 +57,12 @@ services:
           cpus: '0.5'
           memory: 256M
 
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
     # Security options
     security_opt:
       - no-new-privileges:true

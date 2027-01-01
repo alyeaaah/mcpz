@@ -43,6 +43,8 @@ def main() -> None:
         try:
             if trusted:
                 assert session.execute_command("printf fixture-ok").output == "fixture-ok"
+                large = session.execute_command("(head -c 1200000 /dev/zero) & head -c 1200000 /dev/zero >&2; wait")
+                assert large.exit_status == 0 and large.truncated and len(large.output) <= 65537
             else:
                 try:
                     session.connect()

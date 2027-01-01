@@ -3,7 +3,7 @@
 MCPZ no longer exposes inherited arbitrary SSH commands, interactive
 shared shells, raw SFTP, arbitrary local paths, or session controls.
 Legacy REST URLs are intentionally denied and excluded from OpenAPI;
-MCP registers only `list_hosts` and authorized typed `host_health`.
+MCP registers `list_hosts` and authorized typed `host_health`, `job_status`, `cancel_job`.
 
 The inventory's optional `grants` list is operator-managed and empty
 by default. Enroll hosts as described in [SSH inventory](SSH_INVENTORY.md)
@@ -33,13 +33,11 @@ execution.
 | service.restart | high | service: mcpz | Classified but disabled pending #9/#12 |
 
 Health checks run one of two fixed non-interactive commands and return
-only alias, check, and a boolean result; no arbitrary stdout, shell
+only job metadata and exit status; no arbitrary stdout, shell
 fragment, path, or model-controlled flag crosses the execution boundary.
 Remote roles cannot escalate to privileged operations. A separate
 operator approval mechanism and independently constrained SSH account
-are still required for write operations, and the #7 job worker must
-reauthorize policy before running any queued operation. Dashboard and
-worker do not yet exist; do not enable them through alternate raw APIs.
+are still required for write operations, and the job worker reauthorizes policy before running any queued operation. Dashboard does not yet exist; do not enable it through alternate raw APIs.
 
 Run the locked tests in `tests/test_policy.py`, `tests/test_mcp_tools.py`
 and `tests/test_http_security.py` for the grant matrix and transport /

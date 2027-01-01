@@ -1,10 +1,9 @@
-# Security state and recovery (schema v1)
+# Security state and recovery (schema v2)
 
 MCPZ creates a SQLite DB with versioned tables for immutable plans,
 approvals, jobs, audit events and public key metadata, plus foreign key
 constraints and atomic write transactions. Only the application process
-may access the DB. This is foundational state; typed operations, approval
-consumption, worker recovery and key rotation arrive in #6/#7/#9/#13.
+may access the DB. Schema v2 migrates v1 to typed job arguments and cancellation metadata. Approval consumption and key rotation remain in #9/#13.
 No arbitrary command text, raw results, credentials, authorization header
 or environment snapshots are persisted. Audit fields are fixed metadata:
 hashed verified actor reference, enrolled alias, action, correlation,
@@ -36,8 +35,8 @@ Plan/job retention is not automated until approval/job state machines land.
 For restore: stop MCPZ, preserve the current DB in private quarantine,
 verify backup integrity, copy the backup into a private directory with
 correct owner and mode, then start MCPZ with the restored path. Do not
-replay in-flight work. The #7 worker must mark interrupted active execution
-as outcome_unknown. Reconcile uncertain remote effects manually.
+replay in-flight work. The worker marks interrupted active execution
+as outcome_unknown and cancels queued work. Reconcile uncertain remote effects manually.
 No downgrade of an unknown schema. Rollback by stopping MCPZ and restoring
 the verified pre-migration backup.
 
