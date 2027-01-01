@@ -195,6 +195,8 @@ class SshSession:
         logger.debug("Executing command on %s (length=%d)", self.host_config.name, len(command))
 
         start_time = time.time()
+        if self.client is None:
+            raise RuntimeError("SSH client not available")
         stdin, stdout, stderr = self.client.exec_command(processed_command, timeout=60)
 
         stdout_data = stdout.read().decode("utf-8", errors="replace")
@@ -296,7 +298,7 @@ class SshSession:
 
         # Clean up output
         lines = output.split("\n")
-        cleaned_lines = []
+        cleaned_lines: list[str] = []
         for line in lines:
             if not cleaned_lines and not line.strip():
                 continue

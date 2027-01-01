@@ -51,7 +51,7 @@ hosts:
     description: "Test server 2"
     host: "example2.com"
     username: "user2"
-    password: "secret"
+    password: "secret"  # pragma: allowlist secret (synthetic example or test fixture)
 
 session:
   idle_timeout: 60
@@ -124,7 +124,7 @@ def test_server_config_reads_auth_environment_and_legacy_alias(monkeypatch):
     server = ServerConfig()
 
     assert server.auth_mode == "oidc"
-    assert server.api_key == "environment-key"
+    assert server.api_key == "environment-key"  # pragma: allowlist secret (synthetic example or test fixture)
     assert server.oauth.enabled is True
 
 

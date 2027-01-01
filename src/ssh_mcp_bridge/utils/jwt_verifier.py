@@ -3,7 +3,6 @@
 import logging
 from typing import Any, Dict, Optional
 
-import httpx
 import jwt
 from fastapi import HTTPException, status
 from jwt import PyJWKClient

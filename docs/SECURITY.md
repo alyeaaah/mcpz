@@ -50,7 +50,7 @@ hosts:
 # Bad - avoid this
 hosts:
   - name: server
-    password: "plaintext-password"
+    password: "plaintext-password"  # pragma: allowlist secret (synthetic example or test fixture)
 
 # Good - use SSH keys
 hosts:
