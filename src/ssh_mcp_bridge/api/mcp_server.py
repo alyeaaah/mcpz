@@ -74,11 +74,11 @@ def create_mcp_server(
     def list_hosts() -> list[dict]:
         """List all available SSH hosts.
 
-        Returns a list of configured hosts with their names and descriptions.
+        Returns a list of configured hosts with their aliases only.
         Does not reveal actual hostnames, IP addresses, or credentials.
 
         Returns:
-            List of hosts with 'name' and 'description' fields
+            List of hosts with 'name' only
         """
         return service.list_hosts()
 

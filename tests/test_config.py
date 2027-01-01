@@ -23,6 +23,7 @@ def test_host_config_creation():
         host="example.com",
         username="testuser",
         private_key_path="~/.ssh/id_rsa",
+        host_key_fingerprint="SHA256:" + "A" * 43,
     )
     assert host.name == "test-host"
     assert host.description == "Test server"
@@ -40,18 +41,21 @@ def test_session_config_defaults():
 def test_load_config():
     """Test loading configuration from YAML."""
     config_yaml = """
+inventory_version: 1
 hosts:
   - name: server1
     description: "Test server 1"
     host: "example1.com"
     username: "user1"
     private_key_path: "~/.ssh/id_rsa"
+    host_key_fingerprint: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
     execution_mode: "shell"
   - name: server2
     description: "Test server 2"
     host: "example2.com"
     username: "user2"
-    password: "secret"  # pragma: allowlist secret (synthetic example or test fixture)
+    private_key_path: "~/.ssh/second_key"
+    host_key_fingerprint: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 
 session:
   idle_timeout: 60

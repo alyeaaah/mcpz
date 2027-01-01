@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List
 
-from ssh_mcp_bridge.core.ssh_session import SshSession
+from ssh_mcp_bridge.core.ssh_session import SshSession, fingerprint, load_private_key
 from ssh_mcp_bridge.models.config import Config
 from ssh_mcp_bridge.models.results import CommandResult
 
@@ -29,6 +29,13 @@ class SshSessionManager:
 
     def start(self):
         """Start session manager and cleanup thread."""
+        # Verify separate credential material before accepting any requests.
+        try:
+            keys = [fingerprint(load_private_key(host.private_key_path)) for host in self.config.hosts]
+        except Exception:
+            raise ValueError("Inventory contains an unreadable or insecure SSH credential") from None
+        if len(keys) != len(set(keys)):
+            raise ValueError("Each host must use distinct SSH key material")
         logger.info("Starting SSH session manager")
         self.running = True
 
@@ -54,13 +61,13 @@ class SshSessionManager:
 
     def list_hosts(self) -> List[Dict[str, str]]:
         """List all configured hosts."""
-        return [{"name": host.name, "description": host.description} for host in self.config.hosts]
+        return [{"name": host.name} for host in self.config.hosts]
 
     def execute_command(self, host_name: str, command: str) -> CommandResult:
         """Execute command on host."""
         host_config = self.config.get_host(host_name)
         if not host_config:
-            raise ValueError(f"Host not found: {host_name}")
+            raise ValueError("Unknown host alias")
 
         session = self._get_or_create_session(host_name)
         result = session.execute_command(command)
@@ -70,7 +77,7 @@ class SshSessionManager:
         """Get working directory for host."""
         host_config = self.config.get_host(host_name)
         if not host_config:
-            raise ValueError(f"Host not found: {host_name}")
+            raise ValueError("Unknown host alias")
 
         session = self._get_or_create_session(host_name)
         pwd = session.get_working_directory()
@@ -234,7 +241,7 @@ class SshSessionManager:
     def _require_host(self, host_name: str):
         """Raise if host is not configured."""
         if not self.config.get_host(host_name):
-            raise ValueError(f"Host not found: {host_name}")
+            raise ValueError("Unknown host alias")
 
     def _validate_local_path(self, path: Path) -> Path:
         """Validate a local path against the configured allowlist."""

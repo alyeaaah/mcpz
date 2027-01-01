@@ -1,6 +1,11 @@
 """SSH session management."""
 
+import base64
+import hashlib
+import hmac
 import logging
+import os
+import stat
 import re
 import socket
 import time
@@ -9,6 +14,7 @@ from typing import Optional
 
 import paramiko
 
+from ssh_mcp_bridge.models.config import valid_fingerprint
 from ssh_mcp_bridge.models.results import CommandResult
 
 logger = logging.getLogger(__name__)
@@ -19,7 +25,6 @@ class SshConnectionError(Exception):
 
     def __init__(self, host_name: str, original_error: Exception):
         self.host_name = host_name
-        self.original_error = original_error
         self.message = self._create_friendly_message(original_error)
         super().__init__(self.message)
 
@@ -38,9 +43,43 @@ class SshConnectionError(Exception):
         if isinstance(error, paramiko.AuthenticationException):
             return f"Connection to '{self.host_name}' failed: Authentication failed"
         if isinstance(error, paramiko.SSHException):
-            return f"Connection to '{self.host_name}' failed: SSH protocol error - {error_str}"
+            return f"Connection to '{self.host_name}' failed: SSH trust or protocol error"
 
-        return f"Connection to '{self.host_name}' failed: {error_str}"
+        return f"Connection to '{self.host_name}' failed"
+
+
+def fingerprint(key: paramiko.PKey) -> str:
+    return "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
+
+
+class PinnedHostKeyPolicy(paramiko.MissingHostKeyPolicy):
+    """Check exact pre-enrolled key before any SSH authentication."""
+
+    def __init__(self, expected: str):
+        if not valid_fingerprint(expected):
+            raise ValueError("Missing or invalid host key pin")
+        self.expected = expected
+
+    def missing_host_key(self, client, hostname, key):
+        if not hmac.compare_digest(fingerprint(key), self.expected):
+            raise paramiko.SSHException("Host key verification failed")
+
+
+def load_private_key(path: str) -> paramiko.PKey:
+    # No symlink, shared filesystem identity, device, FIFO or permissive mode.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "r") as handle:
+        info = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
+                or info.st_uid != os.geteuid() or info.st_nlink != 1):
+            raise ValueError("Insecure private key file")
+        for key_type in (paramiko.Ed25519Key, paramiko.RSAKey):
+            handle.seek(0)
+            try:
+                return key_type.from_private_key(handle)
+            except paramiko.SSHException:
+                continue
+        raise ValueError("Unsupported private key")
 
 
 # Environment variables to disable pagers
@@ -77,42 +116,22 @@ class SshSession:
         if self.connected:
             return
 
-        logger.info(f"Connecting to {self.host_config.name} ({self.host_config.host})")
-
-        self.client = paramiko.SSHClient()
-        self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-
-        connect_kwargs = {
-            "hostname": self.host_config.host,
-            "port": self.host_config.port,
-            "username": self.host_config.username,
-            "timeout": 60,
-            "banner_timeout": 60,
-            "auth_timeout": 60,
-            "look_for_keys": False,
-            "allow_agent": False,
-        }
-
-        if self.host_config.private_key_path:
-            try:
-                pkey = paramiko.RSAKey.from_private_key_file(self.host_config.private_key_path)
-                connect_kwargs["pkey"] = pkey
-            except Exception:
-                try:
-                    pkey = paramiko.Ed25519Key.from_private_key_file(
-                        self.host_config.private_key_path
-                    )
-                    connect_kwargs["pkey"] = pkey
-                except Exception as e:
-                    raise SshConnectionError(self.host_config.name, e)
-        elif self.host_config.password:
-            connect_kwargs["password"] = self.host_config.password
-
+        logger.info("Connecting to alias %s", self.host_config.name)
+        client = paramiko.SSHClient()
         try:
-            self.client.connect(**connect_kwargs)
-        except Exception as e:
-            logger.info(f"SSH connection failed to {self.host_config.name}: {str(e)}")
-            raise SshConnectionError(self.host_config.name, e)
+            client.set_missing_host_key_policy(PinnedHostKeyPolicy(self.host_config.host_key_fingerprint))
+            pkey = load_private_key(self.host_config.private_key_path)
+            client.connect(
+                hostname=self.host_config.host, port=self.host_config.port,
+                username=self.host_config.username, timeout=15, banner_timeout=15,
+                auth_timeout=15, look_for_keys=False, allow_agent=False, pkey=pkey,
+            )
+        except Exception as error:
+            client.close()
+            logger.warning("SSH connection failed for alias %s (%s)",
+                           self.host_config.name, type(error).__name__)
+            raise SshConnectionError(self.host_config.name, error) from None
+        self.client = client
 
         if self.execution_mode == "shell":
             self.shell_channel = self.client.invoke_shell(width=120, height=40)

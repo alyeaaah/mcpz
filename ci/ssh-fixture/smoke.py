@@ -3,6 +3,9 @@ from pathlib import Path
 
 import paramiko
 
+from ssh_mcp_bridge.core.ssh_session import SshConnectionError, SshSession, fingerprint
+from ssh_mcp_bridge.models.config import HostConfig
+
 
 def connect(known_hosts: Path, key: str) -> paramiko.SSHClient:
     client = paramiko.SSHClient()
@@ -32,6 +35,22 @@ def main() -> None:
                 raise AssertionError("untrusted host connected")
         except exception:
             pass
+    for file, trusted in [("known_hosts", True), ("wrong_hosts", False)]:
+        keys = paramiko.HostKeys("/keys/" + file)
+        pin = fingerprint(keys["fixture"]["ssh-ed25519"])
+        session = SshSession(HostConfig(name="fixture", host="fixture", username="fixture",
+                                        private_key_path=key, host_key_fingerprint=pin))
+        try:
+            if trusted:
+                assert session.execute_command("printf fixture-ok").output == "fixture-ok"
+            else:
+                try:
+                    session.connect()
+                    raise AssertionError("MCPZ accepted wrong pin")
+                except SshConnectionError:
+                    pass
+        finally:
+            session.close()
     print("SSH fixture: verified host succeeded; unknown and wrong keys rejected")
 
 

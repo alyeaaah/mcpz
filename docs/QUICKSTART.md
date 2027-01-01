@@ -1,5 +1,8 @@
 # Quick Start Guide
 
+> MCPZ staging security migration: legacy upstream inventory samples below are not accepted as written. Follow [version 1 SSH inventory](SSH_INVENTORY.md) instead (dedicated keys, independently verified pins, no passwords). Remote HTTP requires OIDC; see [remote auth](REMOTE_AUTH.md).
+
+
 > **Inherited upstream reference (v2.2.0).** This guide describes SSH MCP Bridge, not a hardened MCPZ release. Do not run its deployment commands against production or pull upstream images as MCPZ. Start with the [MCPZ README](../README.md) and [foundation notes](MCPZ_FOUNDATION.md).
 
 Get SSH MCP Bridge running in 5 minutes.
