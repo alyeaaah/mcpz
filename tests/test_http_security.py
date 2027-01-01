@@ -246,7 +246,7 @@ def test_jwt_mode_publishes_rfc9728_protected_resource_metadata():
         "authorization_servers": ["https://identity.example/"],
         "scopes_supported": ["mcp:execute"],
         "bearer_methods_supported": ["header"],
-        "resource_name": "SSH MCP Bridge",
+        "resource_name": "MCPZ",
     }
 
 
@@ -709,3 +709,15 @@ def test_rest_compatibility_routes_share_auth_and_serialize_results():
             == 200
         )
         assert client.get("/api/v1/stats", headers=auth).status_code == 200
+
+
+def test_mcpz_http_identity(monkeypatch):
+    monkeypatch.delenv("AUTH_MODE", raising=False)
+    app = create_http_server(FakeService(), ServerConfig(auth_mode="none"))
+
+    with TestClient(app, base_url="http://localhost") as client:
+        response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["service"] == "mcpz"
+    assert app.title == "MCPZ API"

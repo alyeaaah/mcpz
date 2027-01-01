@@ -1,6 +1,6 @@
-# Contributing to SSH MCP Bridge
+# Contributing to MCPZ
 
-Thank you for your interest in contributing to SSH MCP Bridge! This document provides guidelines and instructions for contributing.
+Thank you for your interest in contributing to MCPZ! This document provides guidelines and instructions for contributing.
 
 ## Code of Conduct
 
@@ -28,7 +28,7 @@ We are committed to providing a welcoming and inclusive environment for all cont
 ### Reporting Bugs
 
 Before creating a bug report:
-1. Check the [existing issues](https://github.com/shashikanth-gs/mcp-ssh-bridge/issues)
+1. Check the [existing issues](https://github.com/alyeaaah/mcpz/issues)
 2. Verify the bug exists in the latest version
 3. Collect relevant information (logs, configuration, steps to reproduce)
 
@@ -53,8 +53,8 @@ Enhancement suggestions are welcome! Include:
 
 1. **Fork the repository**
    ```bash
-   git clone https://github.com/shashikanth-gs/mcp-ssh-bridge.git
-   cd ssh-mcp-bridge
+   git clone https://github.com/alyeaaah/mcpz.git
+   cd mcpz
    git remote add upstream https://github.com/shashikanth-gs/mcp-ssh-bridge.git
    ```
 
@@ -117,8 +117,8 @@ Enhancement suggestions are welcome! Include:
 
 ```bash
 # Clone your fork
-git clone https://github.com/YOUR_USERNAME/ssh-mcp-bridge.git
-cd ssh-mcp-bridge
+git clone https://github.com/YOUR_USERNAME/mcpz.git
+cd mcpz
 
 # Create virtual environment
 python -m venv .venv
@@ -377,7 +377,7 @@ Before requesting review, ensure:
 ## Project Structure
 
 ```
-ssh-mcp-bridge/
+mcpz/
 ├── src/
 │   └── ssh_mcp_bridge/
 │       ├── __init__.py
@@ -412,15 +412,15 @@ Maintainers follow these steps for releases:
 1. Update version in `pyproject.toml`
 2. Update CHANGELOG.md
 3. Create release tag
-4. Build and publish to PyPI (if applicable)
-5. Build and push Docker images
+4. Build the distribution; publication is disabled until explicitly approved
+5. Build and verify Docker images locally; publication is not enabled
 6. Create GitHub release
 
 ## Questions or Help
 
 - **Documentation**: Check the [docs/](docs/) directory
-- **Issues**: Search [existing issues](https://github.com/shashikanth-gs/mcp-ssh-bridge/issues)
-- **Discussions**: Use [GitHub Discussions](https://github.com/shashikanth-gs/mcp-ssh-bridge/discussions)
+- **Issues**: Search [existing issues](https://github.com/alyeaaah/mcpz/issues)
+- **Discussions**: Use [GitHub Discussions](https://github.com/alyeaaah/mcpz/discussions)
 - **Contact**: Create an issue or reach out to maintainers
 
 ## License
@@ -434,4 +434,4 @@ Contributors will be recognized in:
 - Release notes
 - GitHub contributors page
 
-Thank you for contributing to SSH MCP Bridge!
+Thank you for contributing to MCPZ!

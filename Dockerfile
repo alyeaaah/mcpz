@@ -1,4 +1,4 @@
-# Multi-stage build for SSH MCP Bridge
+# Multi-stage build for MCPZ
 FROM python:3.11-slim as builder
 
 WORKDIR /build

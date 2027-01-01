@@ -1,4 +1,4 @@
-"""Data models for SSH MCP Bridge."""
+"""Data models for MCPZ."""
 
 from ssh_mcp_bridge.models.config import Config, HostConfig, ServerConfig, SessionConfig
 

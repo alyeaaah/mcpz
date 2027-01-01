@@ -58,6 +58,9 @@ htmlcov/
 .env
 .env.local
 
+# MCPZ local runtime (never commit credentials)
+runtime/
+
 # SSH Keys
 id_rsa
 id_rsa.pub

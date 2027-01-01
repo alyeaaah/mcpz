@@ -1,4 +1,4 @@
-"""Service layer for SSH MCP Bridge."""
+"""Service layer for MCPZ."""
 
 from ssh_mcp_bridge.services.mcp_service import McpService
 

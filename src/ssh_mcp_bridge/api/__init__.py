@@ -1,4 +1,4 @@
-"""API layer for SSH MCP Bridge."""
+"""API layer for MCPZ."""
 
 from ssh_mcp_bridge.api.http_server import create_http_server
 from ssh_mcp_bridge.api.mcp_server import create_mcp_server

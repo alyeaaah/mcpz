@@ -1,8 +1,8 @@
-"""SSH MCP Bridge - Enterprise SSH gateway for AI assistants."""
+"""MCPZ - centralized VPS management over SSH."""
 
 __version__ = "2.2.0"
-__author__ = "SSH MCP Bridge Team"
-__description__ = "FastMCP-based SSH Bridge for Model Context Protocol with enterprise features"
+__author__ = "MCPZ contributors; SSH MCP Bridge Team (upstream)"
+__description__ = "Centralized VPS management over SSH via MCP"
 
 from ssh_mcp_bridge.app import Application
 from ssh_mcp_bridge.models.config import Config, HostConfig, ServerConfig, SessionConfig
