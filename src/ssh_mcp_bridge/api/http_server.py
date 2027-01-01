@@ -403,6 +403,20 @@ def create_http_server(
         except PolicyDenied:
             raise HTTPException(status_code=403, detail="Operation denied by policy") from None
 
+    class KeyPlanRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        host: str
+        operation: Literal["key.enroll", "key.revoke"]
+        key_id: str
+        replacement_id: str | None = None
+
+    @app.post("/api/v1/key-plans", dependencies=[Depends(verify_authentication)])
+    async def plan_key_rotation(request: KeyPlanRequest):
+        try:
+            return service.plan_key_rotation(request.host, request.operation, request.key_id, request.replacement_id)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
+
     register_operator_approval(app, service, server_config)
 
     @app.get("/api/v1/jobs/{job_id}", dependencies=[Depends(verify_authentication)])

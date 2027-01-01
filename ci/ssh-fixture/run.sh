@@ -52,6 +52,12 @@ docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$PWD/ci/ssh-fixture/privileged_smoke.py,dst=/tmp/privileged_smoke.py,readonly" \
   --entrypoint python mcpz-ci:local /tmp/privileged_smoke.py
 test "$(docker exec "$server" cat /var/lib/mcpz-target/fixture-counter)" = 2
+docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$work,dst=/keys,readonly" \
+  --mount "type=bind,src=$PWD/ci/ssh-fixture/key_rotation_smoke.py,dst=/tmp/key_rotation_smoke.py,readonly" \
+  --entrypoint python mcpz-ci:local /tmp/key_rotation_smoke.py
+test "$(docker exec "$server" sh -c 'find /var/lib/mcpz-target -name "*.authorized.bak" | wc -l')" = 2
+test "$(docker exec "$server" sh -c 'wc -l < /etc/ssh/authorized_keys/mcpz-agent')" = 1
 docker exec "$server" rm /etc/ssh/authorized_keys/mcpz-agent
 docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$work,dst=/keys,readonly" \

@@ -44,7 +44,7 @@ SCHEMA = (
         created_at INTEGER NOT NULL, rotated_at INTEGER)""",
 )
 
-ACTIONS = frozenset({"list_hosts", "host_health", "plan_operation", "execute_command", "get_working_directory", "stat_remote_path",
+ACTIONS = frozenset({"list_hosts", "host_health", "plan_operation", "plan_key_rotation", "execute_command", "get_working_directory", "stat_remote_path",
                      "list_remote_directory", "download_file", "upload_file",
                      "get_file_transfer_config", "close_session", "get_session_stats",
                      "policy", "job", "approval", "key"})
@@ -88,12 +88,25 @@ class StateStore:
                 for statement in SCHEMA:
                     conn.execute(statement)
                 conn.execute("PRAGMA user_version=1")
-            elif version not in {1, 2}:
+            elif version not in {1, 2, 3}:
                 raise ValueError("Unsupported security state schema")
             if version < 2:
                 conn.execute("ALTER TABLE jobs ADD COLUMN args_json TEXT NOT NULL DEFAULT '{}' ")
                 conn.execute("ALTER TABLE jobs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1))")
                 conn.execute("PRAGMA user_version=2")
+            if version < 3:
+                conn.execute("ALTER TABLE key_metadata RENAME TO key_metadata_v1")
+                conn.execute("""CREATE TABLE key_metadata (
+                    id TEXT PRIMARY KEY, purpose TEXT NOT NULL CHECK(purpose IN ('ssh','repository','ci')),
+                    scope TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('pending','active','revoked')),
+                    created_at INTEGER NOT NULL, rotated_at INTEGER, verified_at INTEGER)""")
+                conn.execute("""INSERT INTO key_metadata(id,purpose,scope,fingerprint,public_key,state,created_at,rotated_at)
+                    SELECT id,purpose,scope,fingerprint,public_key,state,created_at,rotated_at FROM key_metadata_v1""")
+                conn.execute("DROP TABLE key_metadata_v1")
+                conn.execute("""CREATE TRIGGER immutable_key_identity BEFORE UPDATE OF id,purpose,scope,fingerprint,public_key,created_at
+                    ON key_metadata BEGIN SELECT RAISE(ABORT, 'immutable key identity'); END""")
+                conn.execute("PRAGMA user_version=3")
 
     def _connect(self) -> sqlite3.Connection:
         _private_file(self.path)

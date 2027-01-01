@@ -31,6 +31,8 @@ execution.
 | --- | --- | --- | --- |
 | host.health | read | check: ssh or uptime | Enabled for viewer/operator grant |
 | service.restart | high | service: mcpz | Opt-in only with independent approval and constrained target helper |
+| key.enroll | high | key_id: UUID | Approved public key enrollment and fresh pinned SSH verification |
+| key.revoke | high | key_id, replacement_id: UUID | Approved revocation only after verified replacement and gateway switch |
 
 Health checks run one of two fixed non-interactive commands and return
 only job metadata and exit status; no arbitrary stdout, shell

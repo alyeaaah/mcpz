@@ -1,9 +1,9 @@
-# Security state and recovery (schema v2)
+# Security state and recovery (schema v3)
 
 MCPZ creates a SQLite DB with versioned tables for immutable plans,
 approvals, jobs, audit events and public key metadata, plus foreign key
 constraints and atomic write transactions. Only the application process
-may access the DB. Schema v2 migrates v1 to typed job arguments and cancellation metadata. Approval consumption and key rotation remain in #9/#13.
+may access the DB. Schema v2 migrates v1 to typed job arguments and cancellation metadata. Schema v3 adds immutable public key identity, CI purpose and verification timestamps. Approval consumption and key rotation are transactional; back up before migration.
 No arbitrary command text, raw results, credentials, authorization header
 or environment snapshots are persisted. Audit fields are fixed metadata:
 hashed verified actor reference, enrolled alias, action, correlation,
@@ -30,7 +30,7 @@ on encrypted storage and apply an external backup retention policy.
 `export_audit(limit=1000, since=...)` returns bounded metadata for external
 audit export; `prune_audit(retention_days=...)` explicitly removes expired
 audit rows. Set policy per operational needs and export before pruning.
-Plan/job retention is not automated until approval/job state machines land.
+Plan/job retention is not automated; retain and reconcile uncertain jobs.
 
 For restore: stop MCPZ, preserve the current DB in private quarantine,
 verify backup integrity, copy the backup into a private directory with

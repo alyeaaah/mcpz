@@ -79,5 +79,5 @@ def test_migration_from_v1_retains_audit(tmp_path):
     migrated = StateStore(path)
     assert migrated.export_audit()[0]["id"] == "historical"
     with migrated.transaction() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         assert {"args_json", "cancel_requested"} <= {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}

@@ -10,6 +10,10 @@ def command_argv(command):
         return ["/usr/bin/uptime"]
     if command == "mcpz-state-v1":
         return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "state"]
+    if command == "mcpz-key-state-v1":
+        return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "key-state"]
+    if command in {"mcpz-key-enroll-v1", "mcpz-key-revoke-v1"}:
+        return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "key-enroll" if command == "mcpz-key-enroll-v1" else "key-revoke"]
     if command == "mcpz-restart-v1":
         return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "restart"]
     raise ValueError("Operation denied")
