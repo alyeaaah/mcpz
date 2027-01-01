@@ -12,7 +12,8 @@ from typing import Dict, List
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
 from ssh_mcp_bridge.core.ssh_session import SshConnectionError
-from ssh_mcp_bridge.models.policy import PolicyDenied
+from ssh_mcp_bridge.models.policy import PolicyDenied, TargetDenied
+from ssh_mcp_bridge.models.operations import TARGET_OPERATIONS
 from ssh_mcp_bridge.services.jobs import JobRunner
 from ssh_mcp_bridge.services.approvals import ApprovalService
 from ssh_mcp_bridge.storage.identity import current_subject
@@ -39,6 +40,10 @@ def audited(method):
             raise PolicyDenied("Operation denied by policy")
         try:
             result = method(self, *args, **kwargs)
+        except TargetDenied:
+            # Fixed helper text explaining which target rule refused the request.
+            self.state.audit(subject, safe_alias, method.__name__, "denied", correlation)
+            raise
         except ValueError:
             self.state.audit(subject, safe_alias, method.__name__, "denied", correlation)
             raise PolicyDenied("Operation denied by policy") from None
@@ -68,7 +73,7 @@ class McpService:
 
     def visible_tools(self, subject: str | None) -> set[str]:
         tools = self.session_manager.policy.visible_tools(subject)
-        if tools & {"host_health", "plan_operation", "plan_key_rotation", "plan_file_write"}:
+        if any(name == "host_health" or name.startswith("plan_") for name in tools):
             tools.update({"job_status", "cancel_job"})
         return tools
 
@@ -161,6 +166,18 @@ class McpService:
                 "remote_path": remote_path, "sha256": digest,
                 "target_sha256": target["sha256"], "diff_preview": diff}
         return self.approvals.preview(host, "files.write", args)
+
+    @audited
+    def read_target(self, host: str, operation: str, args: dict) -> dict:
+        if operation not in TARGET_OPERATIONS or TARGET_OPERATIONS[operation].writes:
+            raise PolicyDenied("Operation denied by policy")
+        return self.session_manager.execute_operation(host, operation, args)
+
+    @audited
+    def plan_target(self, host: str, operation: str, args: dict) -> dict:
+        if operation not in TARGET_OPERATIONS or not TARGET_OPERATIONS[operation].writes:
+            raise PolicyDenied("Operation denied by policy")
+        return self.approvals.preview(host, operation, args)
 
     def job_status(self, job_id: str) -> dict:
         return self.jobs.status(job_id)

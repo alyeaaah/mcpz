@@ -26,6 +26,8 @@ class ExecutionCancelled(RuntimeError):
 class OutcomeUnknown(RuntimeError):
     """Remote execution may have begun; never replay automatically."""
 
+    summary: dict | None = None
+
 
 class SshConnectionError(Exception):
     """SSH connection error with user-friendly messages."""

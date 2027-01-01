@@ -3,7 +3,7 @@
 MCPZ no longer exposes inherited arbitrary SSH commands, interactive
 shared shells, raw SFTP, arbitrary local paths, or session controls.
 Legacy REST URLs are intentionally denied and excluded from OpenAPI;
-MCP registers `list_hosts` and authorized typed `host_health`, `system_inventory`, `read_logs`, `job_status`, and `cancel_job`.
+MCP registers only typed tools. The table covers the built-in ones; the [target operation catalog](TARGET_OPERATIONS.md) covers packages, services, Docker, Compose, Nginx, certificates and Git.
 
 The inventory's optional `grants` list is operator-managed and empty
 by default. Enroll hosts as described in [SSH inventory](SSH_INVENTORY.md)
@@ -66,7 +66,7 @@ must also be a read root to produce the human-reviewed content preview. Only
 existing regular files can be replaced; creation and deletion are disabled.
 Remote roles cannot escalate to privileged operations. A separate
 operator approval mechanism and independently constrained SSH account
-are required for write operations, and the job worker reauthorizes policy before running any queued operation. Dashboard does not yet exist; do not enable it through alternate raw APIs.
+are required for write operations, and the job worker reauthorizes policy before running any queued operation. People decide plans in the [dashboard](DASHBOARD.md).
 
 Run the locked tests in `tests/test_policy.py`, `tests/test_mcp_tools.py`
 and `tests/test_http_security.py` for the grant matrix and transport /

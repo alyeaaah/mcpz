@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "packages": ["mcpz-demo", "mcpz-demo-lib", "mcpz-broken"],
+  "services": ["nginx.service", "demo.service", "failing.service"],
+  "nginx": {"domains": ["app.example.test", "other.example.test", "e2e.example.test", "taken.example.test"], "upstreams": ["127.0.0.1:8080-8081"]},
+  "tls": {"ca": "staging", "public_addresses": ["@ADDRESS@"]},
+  "repositories": {
+    "app": {"url": "ssh://git@127.0.0.1:2222/srv/git/app.git", "branches": ["main", "release"], "known_hosts": ["@GITHOST@"]},
+    "denied": {"url": "ssh://git@127.0.0.1:2222/srv/git/secret.git", "branches": ["main"], "known_hosts": ["@GITHOST@"]},
+    "impostor": {"url": "ssh://git@127.0.0.1:2222/srv/git/app.git", "branches": ["main"],
+                 "known_hosts": ["[127.0.0.1]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGj5mDKBfsGOr5uNn3t4XH7xTiK9F8uGgGVbXx5cX0aB"]}
+  },
+  "docker_engine": {
+    "repository": "file:/srv/apt-docker", "suite": "./", "fingerprint": "@FINGERPRINT@",
+    "versions": {"containerd.io": "1.0", "docker-buildx-plugin": "1.0", "docker-ce": "28.0",
+                 "docker-ce-cli": "1.0", "docker-compose-plugin": "1.0"}
+  }
+}

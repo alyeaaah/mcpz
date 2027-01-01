@@ -2,10 +2,13 @@
 
 The gateway is never remotely root and must never mount the Docker
 socket, join a Docker group, share a whole host SSH directory, run a
-privileged container or obtain broad sudo. Package installs, arbitrary
-scripts, Docker build/run/exec, host mounts/namespaces and arbitrary
-systemctl unit names are not supported operations. Privileged adapters are approved SSH key enrollment/revocation and a fixed restart of a reviewed local service unit named
-mcpz-managed.service. Every target must independently opt in.
+privileged container or obtain broad sudo. Arbitrary scripts, `docker exec`,
+host mounts/namespaces and unlisted packages, services or projects are not
+supported operations. Privileged adapters are approved SSH key
+enrollment/revocation, a fixed restart of mcpz-managed.service, scoped file
+replacement, and the closed [typed operation catalog](TARGET_OPERATIONS.md),
+which each target allowlists in `/etc/mcpz/operations.json`. Every target must
+independently opt in.
 
 ## Install offline as the VPS operator
 
@@ -19,7 +22,8 @@ or subsequently authorized target:
   /usr/local/libexec/mcpz/read_logs.py, and
   /usr/local/libexec/mcpz/system_inventory.py, and
   /usr/local/libexec/mcpz/read_files.py and
-  /usr/local/libexec/mcpz/write_files.py, with root-owned non-writable
+  /usr/local/libexec/mcpz/write_files.py, plus operations.py and every
+  ops_*.py file in the same directory, with root-owned non-writable
   parent directories. Ubuntu needs Python 3,
   OpenSSL, sudo and systemd on the destination. Do not install the CI
   systemctl fixture stub on any real server.
@@ -30,7 +34,7 @@ or subsequently authorized target:
 - Install mcpz-agent.sudoers as root:root 0440 at
   /etc/sudoers.d/mcpz-agent; validate via visudo -cf /etc/sudoers.
   Exact allowed arguments are state, restart, key-state, key-enroll,
-  key-revoke, read-logs, system-inventory, read-file, stage-file and file-write, all to this fixed helper, no shell or generic
+  key-revoke, read-logs, system-inventory, read-file, stage-file, file-write, op-query, op-plan and op-apply, all to this fixed helper, no shell or generic
   commands. `read-logs` accepts only bounded JSON selectors and reads
   fixed log sources; it never accepts a path or unit name from the caller.
   `read-file` accepts paths only under `/etc/mcpz/file-roots.json` read roots.
@@ -104,7 +108,11 @@ sshd/sudo rules only through the operator channel, never enable broad
 root access as rollback. Retain target replay markers at least through
 their proof validity window; safely remove expired markers under
 operator-controlled retention (prefer >=24 h). Never delete active
-markers or restore a stale replay store while old proofs are valid.
+markers or restore a stale replay store while old proofs are valid. The helper
+refuses new mutations at 4096 replay markers and key changes at 256 key backups;
+export and prune expired markers and old backups via the independent operator
+channel. File staging is serialized to enforce aggregate quotas. Do not purge
+uncertain operation evidence.
 
 ## Verification
 

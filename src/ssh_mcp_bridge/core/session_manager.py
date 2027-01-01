@@ -20,10 +20,20 @@ from typing import Dict, List
 
 from ssh_mcp_bridge.core.ssh_session import OutcomeUnknown, SshSession, fingerprint, load_private_key
 from ssh_mcp_bridge.models.config import Config
-from ssh_mcp_bridge.models.policy import FileReadArgs, FileWriteArgs, HealthArgs, InventoryArgs, LogArgs, Policy, PolicyDenied
+from ssh_mcp_bridge.models.operations import TARGET_OPERATIONS
+from ssh_mcp_bridge.models.policy import (
+    FileReadArgs,
+    FileWriteArgs,
+    HealthArgs,
+    InventoryArgs,
+    LogArgs,
+    Policy,
+    PolicyDenied,
+    TargetDenied,
+)
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.keys import KeyStore
-from ssh_mcp_bridge.storage.redaction import redact
+from ssh_mcp_bridge.storage.redaction import redact, redact_data
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +109,11 @@ class SshSessionManager:
     def execute_operation(self, host: str, operation: str, args: dict, *, cancel=None) -> dict:
         """The only supported execution entry; re-authorize at SSH boundary."""
         validated = self.policy.authorize(current_subject.get(), host, operation, args)
+        if operation in TARGET_OPERATIONS:
+            payload = self._target_call(host, "query", operation, validated.model_dump(), cancel=cancel)
+            if not isinstance(payload.get("result"), dict):
+                raise PolicyDenied("Target helper returned an invalid response")
+            return {"host": host, "untrusted": True, **redact_data(payload["result"])}
         if operation == "logs.read":
             if not isinstance(validated, LogArgs):
                 raise PolicyDenied("Operation denied by policy")
@@ -291,8 +306,52 @@ class SshSessionManager:
         self.key_store.verify_target(config, args["replacement_id"])
         return [old["public_key"].split()[1], replacement["public_key"].split()[1]]
 
+    def _target_call(self, host: str, mode: str, operation: str, args: dict, *, cancel=None) -> dict:
+        """Run one read-only typed helper request and validate its envelope."""
+        config = self.config.get_host(host)
+        if config is None or not config.privileged_operations:
+            raise PolicyDenied("Target helper unavailable")
+        request = json.dumps({"operation": operation, "args": args}, sort_keys=True, separators=(",", ":")).encode()
+        with self._operation_slot(host):
+            result = self._get_or_create_session(host).execute_command(
+                f"mcpz-op-{mode}-v1", input_data=request, cancel=cancel, timeout=110)
+        payload = self._target_payload(result)
+        if result.exit_status != 0 or payload.get("status") != "ok":
+            raise TargetDenied(self._target_reason(payload))
+        return payload
+
+    @staticmethod
+    def _target_payload(result) -> dict:
+        try:
+            payload = json.loads(result.output) if not result.truncated else None
+        except (ValueError, TypeError):
+            payload = None
+        return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _target_reason(payload: dict) -> str:
+        reason = payload.get("reason")
+        if isinstance(reason, str) and re.fullmatch(r"[A-Za-z0-9 ,.;:()/_-]{1,200}", reason):
+            return f"Target refused: {reason}"
+        return "Target refused the operation"
+
+    def preview_target_operation(self, host: str, operation: str, args: dict) -> tuple[str, dict]:
+        """Read-only plan computed on the target: impact plus a digest binding it."""
+        self.policy.authorize_plan(current_subject.get(), host, operation, args)
+        if not self.config.security.approval_signing_key_path:
+            raise PolicyDenied("Approval signer unavailable")
+        payload = self._target_call(host, "plan", operation, args)
+        state, impact = payload.get("state"), payload.get("preview")
+        if not isinstance(state, str) or not re.fullmatch(r"[a-f0-9]{64}", state) or not isinstance(impact, dict):
+            raise PolicyDenied("Target helper returned an invalid plan")
+        if redact_data(impact) != impact:
+            raise PolicyDenied("Target preview contains credential-like material; narrow or sanitize the plan")
+        return state, impact
+
     def preview_write_precondition(self, host: str, operation: str, args: dict):
         self.policy.authorize_plan(current_subject.get(), host, operation, args)
+        if operation in TARGET_OPERATIONS:
+            return self.preview_target_operation(host, operation, args)[0]
         config = self.config.get_host(host)
         if operation == "files.write":
             validated = FileWriteArgs.model_validate(args)
@@ -345,7 +404,7 @@ class SshSessionManager:
         with state.transaction() as conn:
             plan = validate_consumed_job(conn, self, job_id, subject, host, operation, args)
         config = self.config.get_host(host)
-        if (config is None or not config.privileged_operations or operation not in {"service.restart", "key.enroll", "key.revoke", "files.write"}
+        if (config is None or not config.privileged_operations or operation not in {"service.restart", "key.enroll", "key.revoke", "files.write", *TARGET_OPERATIONS}
                 or preconditions != plan["preconditions"] or not self.config.security.approval_signing_key_path):
             raise PolicyDenied("Write adapter unavailable")
         expected = preconditions["target_state"]
@@ -356,8 +415,11 @@ class SshSessionManager:
         job = uuid.UUID(job_id).hex
         expiry = str(plan["expires_at"])
         op = {"service.restart": "restart", "key.enroll": "key-enroll", "key.revoke": "key-revoke",
-              "files.write": "file-write"}[operation]
-        fields = ([] if operation == "service.restart" else
+              "files.write": "file-write"}.get(operation, "op-apply")
+        fields = ([operation, base64.urlsafe_b64encode(json.dumps(
+                      args, sort_keys=True, separators=(",", ":")).encode()).decode().rstrip("=")]
+                  if operation in TARGET_OPERATIONS else
+                  [] if operation == "service.restart" else
                   self._rotation_fields(config, operation, args) if operation != "files.write" else
                   [base64.urlsafe_b64encode(args["remote_path"].encode()).decode().rstrip("="), args["sha256"]])
         message = ("\n".join([f"mcpz-{op}-v1", host, expected, job, expiry, *fields]) + "\n").encode("ascii")
@@ -369,7 +431,10 @@ class SshSessionManager:
             if operation == "files.write":
                 self._stage_local_source(session, args, job, cancel=cancel)
             result = session.execute_command(
-                f"mcpz-{op}-v1", input_data=" ".join([expected, job, expiry, *fields, signature]).encode("ascii"), cancel=cancel)
+                f"mcpz-{op}-v1", input_data=" ".join([expected, job, expiry, *fields, signature]).encode("ascii"), cancel=cancel,
+                **({"timeout": TARGET_OPERATIONS[operation].timeout} if operation in TARGET_OPERATIONS else {}))
+        if operation in TARGET_OPERATIONS:
+            return self._target_outcome(result)
         if result.exit_status == 76:
             raise OutcomeUnknown("Privileged outcome unknown")
         if result.exit_status == 0 and operation == "files.write":
@@ -392,6 +457,18 @@ class SshSessionManager:
             except Exception:
                 raise OutcomeUnknown("Key update applied, verification or metadata uncertain; keep existing access") from None
         return {"exit_code": result.exit_status, "truncated": result.truncated}
+
+    def _target_outcome(self, result) -> dict:
+        payload = self._target_payload(result)
+        detail = payload.get("result")
+        summary = {"status": {0: "succeeded", 65: "denied", 70: "failed"}.get(result.exit_status, "unknown"),
+                   **({"reason": self._target_reason(payload)} if "reason" in payload else {}),
+                   **({"detail": redact_data(detail)} if isinstance(detail, dict) else {})}
+        if result.exit_status not in {0, 64, 65, 70} or (result.exit_status == 0 and payload.get("status") != "succeeded"):
+            error = OutcomeUnknown("Target outcome unknown")
+            error.summary = summary
+            raise error
+        return {"exit_code": result.exit_status, "truncated": result.truncated, "summary": summary}
 
     def execute_command(self, *args, **kwargs):
         raise PolicyDenied("Raw commands are disabled")

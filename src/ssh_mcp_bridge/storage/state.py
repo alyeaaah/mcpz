@@ -1,6 +1,8 @@
 """Versioned SQLite security state; private, bounded metadata only."""
+import fcntl
 import hashlib
 import os
+import shutil
 import sqlite3
 import stat
 import time
@@ -44,7 +46,7 @@ SCHEMA = (
         created_at INTEGER NOT NULL, rotated_at INTEGER)""",
 )
 
-ACTIONS = frozenset({"list_hosts", "host_health", "system_inventory", "read_logs", "plan_operation", "plan_key_rotation", "plan_file_write", "execute_command", "get_working_directory", "stat_remote_path",
+ACTIONS = frozenset({"list_hosts", "host_health", "system_inventory", "read_logs", "plan_operation", "plan_key_rotation", "plan_file_write", "read_target", "plan_target", "execute_command", "get_working_directory", "stat_remote_path",
                      "list_remote_directory", "download_file", "upload_file",
                      "get_file_transfer_config", "close_session", "get_session_stats",
                      "policy", "job", "approval", "key"})
@@ -77,6 +79,11 @@ def _private_file(path: Path, *, exclusive: bool = False) -> None:
         os.close(fd)
 
 
+MAX_DATABASE_BYTES = 64 * 1024 * 1024
+MAX_BACKUP_BYTES = 256 * 1024 * 1024
+MAX_BACKUP_FILES = 128
+
+
 class StateStore:
     def __init__(self, path: Path):
         self.path = path.expanduser().absolute()
@@ -88,7 +95,7 @@ class StateStore:
                 for statement in SCHEMA:
                     conn.execute(statement)
                 conn.execute("PRAGMA user_version=1")
-            elif version not in {1, 2, 3}:
+            elif version not in {1, 2, 3, 4}:
                 raise ValueError("Unsupported security state schema")
             if version < 2:
                 conn.execute("ALTER TABLE jobs ADD COLUMN args_json TEXT NOT NULL DEFAULT '{}' ")
@@ -107,6 +114,10 @@ class StateStore:
                 conn.execute("""CREATE TRIGGER immutable_key_identity BEFORE UPDATE OF id,purpose,scope,fingerprint,public_key,created_at
                     ON key_metadata BEGIN SELECT RAISE(ABORT, 'immutable key identity'); END""")
                 conn.execute("PRAGMA user_version=3")
+            if version < 4:
+                # Bounded, redacted operation summary; never raw command output.
+                conn.execute("ALTER TABLE jobs ADD COLUMN result_json TEXT CHECK(result_json IS NULL OR length(result_json)<=65536)")
+                conn.execute("PRAGMA user_version=4")
 
     def _connect(self) -> sqlite3.Connection:
         _private_file(self.path)
@@ -115,6 +126,10 @@ class StateStore:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA secure_delete=ON")
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        # Existing oversized databases cannot grow further; preserve recovery
+        # access and allow the operator to prune/compact them offline.
+        conn.execute(f"PRAGMA max_page_count={MAX_DATABASE_BYTES // page_size}")
         return conn
 
     @contextmanager
@@ -158,9 +173,60 @@ class StateStore:
             return conn.execute("DELETE FROM audit_events WHERE created_at<?",
                                 (int(time.time()) - retention_days * 86400,)).rowcount
 
+    def prune_history(self, *, retention_days: int) -> dict:
+        """Delete old finished work. Uncertain jobs stay until someone reconciles them."""
+        if not 7 <= retention_days <= 3650:
+            raise ValueError("Retention must be between 7 and 3650 days")
+        cutoff = int(time.time()) - retention_days * 86400
+        with self.transaction() as conn:
+            keep = "SELECT id FROM jobs WHERE state IN ('queued','running','outcome_unknown') OR updated_at>=:cutoff"
+            steps = {
+                "audit_events": f"created_at<:cutoff AND (job_id IS NULL OR job_id NOT IN ({keep}))",
+                "jobs": f"id NOT IN ({keep}) AND id NOT IN (SELECT job_id FROM audit_events WHERE job_id IS NOT NULL)",
+                "approvals": """decided_at<:cutoff AND plan_id NOT IN (SELECT plan_id FROM jobs WHERE plan_id IS NOT NULL)
+                    AND id NOT IN (SELECT approval_id FROM audit_events WHERE approval_id IS NOT NULL)""",
+                "plans": """expires_at<:cutoff AND id NOT IN (SELECT plan_id FROM approvals)
+                    AND id NOT IN (SELECT plan_id FROM jobs WHERE plan_id IS NOT NULL)""",
+            }
+            return {table: conn.execute(f"DELETE FROM {table} WHERE {where}", {"cutoff": cutoff}).rowcount
+                    for table, where in steps.items()}
+
+    def check_ready(self) -> None:
+        """Prove that state can be read and a write transaction can be opened."""
+        with self.transaction() as conn:
+            conn.execute("SELECT count(*) FROM key_metadata").fetchone()
+            pages = conn.execute("PRAGMA page_count").fetchone()[0]
+            free = conn.execute("PRAGMA freelist_count").fetchone()[0]
+            page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+            if (pages - free) * page_size >= MAX_DATABASE_BYTES * 0.9:
+                raise ValueError("State database is approaching its size limit")
+        if shutil.disk_usage(self.path.parent).free < 64 * 1024 * 1024:
+            raise ValueError("State volume is almost full")
+
     def backup(self, destination: Path) -> None:
         target = destination.expanduser().absolute()
         _private_directory(target.parent)
+        # Serialize cooperating CLI invocations for each private backup directory.
+        lock = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._backup_locked(target)
+        finally:
+            os.close(lock)
+
+    def _backup_locked(self, target: Path) -> None:
+        # Only private regular files count as backups; refuse a directory with
+        # unexpected metadata rather than silently following links.
+        total, count = 0, 0
+        for entry in target.parent.iterdir():
+            info = entry.lstat()
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+                count += 1
+            elif stat.S_ISLNK(info.st_mode):
+                raise ValueError("Unsafe backup directory")
+        if count >= MAX_BACKUP_FILES or total + self.path.stat().st_size > MAX_BACKUP_BYTES:
+            raise ValueError("Backup quota exceeded; export and prune old backups")
         _private_file(target, exclusive=True)
         source = None
         dest = None
@@ -168,6 +234,8 @@ class StateStore:
             source = self._connect()
             dest = sqlite3.connect(target)
             source.backup(dest)
+            if total + target.stat().st_size > MAX_BACKUP_BYTES:
+                raise ValueError("Backup quota exceeded; export and prune old backups")
             if dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("Backup integrity failed")
         except BaseException:

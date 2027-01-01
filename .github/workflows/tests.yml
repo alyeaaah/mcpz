@@ -7,7 +7,7 @@ on:
     paths: [ci/batch-request.txt]
   workflow_dispatch:
   pull_request:
-    branches: [main]
+    branches: [main, staging]
 
 permissions:
   contents: read
@@ -15,9 +15,15 @@ permissions:
 
 jobs:
   batch-validation:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/staging'
+    # Ordinary issue PRs stay local-test-only; this explicitly requested MVP
+    # integration PR gets full pre-merge CI on the disposable runner.
+    if: >-
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/staging') ||
+      (github.event_name == 'pull_request' && github.base_ref == 'staging' &&
+       github.head_ref == 'feat/mvp-completion' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -31,11 +37,40 @@ jobs:
       - name: Local gates and dependency/secret audit
         run: bash ci/check.sh
       - name: Build pinned MCPZ image (no push)
+        id: image-build
         run: docker build -t mcpz-ci:local .
       - name: Isolated Ubuntu SSH and CLI smoke
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         run: bash ci/ssh-fixture/run.sh
+      - name: Typed target operations on a disposable Ubuntu target
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: bash ci/operations-fixture/run.sh
+      - name: MCP client flow over TLS with signed tokens
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: PYTHONPATH=src python ci/interop_smoke.py
+      - name: Docker helpers against the runner's engine (labelled resources only)
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: python ci/docker_integration.py
+      - name: Rollout rehearsal with the production Compose file
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: bash ci/rollout/rehearse.sh
+      - name: Scan the built image (OS packages, Python libraries and secrets)
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          version: v0.70.0
+          scan-type: image
+          image-ref: mcpz-ci:local
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          vuln-type: os,library
+          ignore-unfixed: 'false'
+          exit-code: '1'
+          format: table
+          cache: 'false'
+          timeout: 10m
   release-gate:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

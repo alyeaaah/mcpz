@@ -1,5 +1,6 @@
 """HTTP server implementation with FastMCP authentication."""
 
+import asyncio
 import ipaddress
 import logging
 import os
@@ -14,14 +15,16 @@ from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 from starlette.responses import JSONResponse
 
+from ssh_mcp_bridge.version import __version__
 from ssh_mcp_bridge.api.identity import SubjectJWTVerifier, require_https_url
 from ssh_mcp_bridge.api.mcp_server import create_mcp_server
+from ssh_mcp_bridge.api.dashboard import register_dashboard
 from ssh_mcp_bridge.api.operator_approval import register_operator_approval
 from ssh_mcp_bridge.api.rate_limiter import SlidingWindowRateLimiter
 from ssh_mcp_bridge.models.config import ServerConfig
 from ssh_mcp_bridge.services.mcp_service import McpService
 from ssh_mcp_bridge.storage.identity import current_subject, verified_subject
-from ssh_mcp_bridge.models.policy import PolicyDenied
+from ssh_mcp_bridge.models.policy import PolicyDenied, TargetDenied
 from ssh_mcp_bridge.storage.redaction import redact
 
 logger = logging.getLogger(__name__)
@@ -261,7 +264,7 @@ def create_http_server(
     app = FastAPI(
         title="MCPZ API",
         description="HTTP API for MCPZ",
-        version="2.2.0",
+        version=__version__,
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
@@ -285,6 +288,12 @@ def create_http_server(
 
     @app.middleware("http")
     async def enforce_transport(request: Request, call_next):
+        if request.url.path == "/ready":
+            # Container health check only; an ingress forwards its client's address.
+            if (request.client is None or not _is_loopback_host(request.client.host)
+                    or any(name in request.headers for name in ("x-forwarded-for", "x-forwarded-proto", "forwarded"))):
+                return JSONResponse({"detail": "Not Found"}, status_code=404)
+            return await call_next(request)
         if not remote and (request.client is None or not _is_loopback_host(request.client.host)
                            or not _is_loopback_host(request.url.hostname or "")):
             return JSONResponse({"detail": "Development HTTP is loopback only"}, status_code=403)
@@ -297,7 +306,11 @@ def create_http_server(
             }:
                 return JSONResponse({"detail": "Untrusted host"}, status_code=421)
         origins = request.headers.getlist("origin")
-        if origins and (len(origins) != 1 or origins[0] not in server_config.cors_origins):
+        trusted = list(server_config.cors_origins)
+        approval_origin = service.session_manager.config.security.approval_origin
+        if approval_origin and request.url.path.startswith(("/dashboard", "/operator/")):
+            trusted.append(approval_origin)  # Same-origin forms; the routes check it again with CSRF.
+        if origins and (len(origins) != 1 or origins[0] not in trusted):
             return JSONResponse({"detail": "Untrusted origin"}, status_code=403)
         return await call_next(request)
 
@@ -363,9 +376,21 @@ def create_http_server(
         return {
             "status": "healthy",
             "service": "mcpz",
-            "version": "2.2.0",
+            "version": __version__,
             "auth_enabled": fastmcp_auth is not None,
         }
+
+    @app.get("/ready", include_in_schema=False)
+    def readiness():
+        """Ready means jobs can run and security state can be written."""
+        try:
+            if service.jobs.closed or not service.session_manager.running:
+                raise ValueError("Workers are stopped")
+            service.state.check_ready()
+        except Exception as error:
+            logger.error("Readiness check failed (%s)", type(error).__name__)
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        return {"status": "ready", "version": __version__}
 
     # REST API endpoints (for direct HTTP access, not primary MCP interface)
     @app.get("/api/v1/hosts", dependencies=[Depends(verify_authentication)])
@@ -465,7 +490,33 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("File write plan", error) from None
 
-    register_operator_approval(app, service, server_config)
+    class TargetOperationRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        host: str
+        operation: str = Field(max_length=64)
+        args: dict = Field(default_factory=dict)
+
+    def target_operation(method, request: TargetOperationRequest):
+        try:
+            return method(request.host, request.operation, request.args)
+        except TargetDenied as error:
+            raise HTTPException(status_code=409, detail=str(error)) from None
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
+        except Exception as error:
+            raise _internal_server_error("Target operation", error) from None
+
+    # Planning on a target can take a while; keep the event loop free.
+    @app.post("/api/v1/operations/query", dependencies=[Depends(verify_authentication)])
+    async def query_target(request: TargetOperationRequest):
+        return await asyncio.to_thread(target_operation, service.read_target, request)
+
+    @app.post("/api/v1/operations/plan", dependencies=[Depends(verify_authentication)])
+    async def plan_target(request: TargetOperationRequest):
+        return await asyncio.to_thread(target_operation, service.plan_target, request)
+
+    gate = register_operator_approval(app, service, server_config)
+    register_dashboard(app, service, gate, server_config.rate_limit_per_minute)
 
     @app.get("/api/v1/jobs/{job_id}", dependencies=[Depends(verify_authentication)])
     async def job_status(job_id: str):

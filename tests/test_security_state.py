@@ -79,5 +79,35 @@ def test_migration_from_v1_retains_audit(tmp_path):
     migrated = StateStore(path)
     assert migrated.export_audit()[0]["id"] == "historical"
     with migrated.transaction() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
         assert {"args_json", "cancel_requested"} <= {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
+
+
+def test_structured_redaction_and_secret_references():
+    from ssh_mcp_bridge.storage.redaction import redact_data, redact
+    value = {"password": "synthetic-value", "nested": {"access_token": "fixture-value"},  # pragma: allowlist secret (synthetic fixture)
+             "public_key": "public-metadata", "DB_PASSWORD": "${DB_PASSWORD}"}
+    result = redact_data(value)
+    assert result["password"] == "[REDACTED]" and result["nested"]["access_token"] == "[REDACTED]"
+    assert result["public_key"] == "public-metadata" and result["DB_PASSWORD"] == "${DB_PASSWORD}"
+    assert "synthetic-value" not in redact('{"password":"synthetic-value"}')  # pragma: allowlist secret (synthetic fixture)
+
+
+def test_database_and_backup_quota(tmp_path, monkeypatch):
+    import sqlite3
+    from ssh_mcp_bridge.storage import state as storage
+    state = storage.StateStore(tmp_path / "private" / "state.db")
+    monkeypatch.setattr(storage, "MAX_DATABASE_BYTES", 256 * 1024)
+    with state.transaction() as conn:
+        assert conn.execute("PRAGMA max_page_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0] == 256 * 1024
+        conn.execute("CREATE TABLE fixture (data BLOB)")
+    with pytest.raises(sqlite3.DatabaseError):
+        with state.transaction() as conn:
+            conn.execute("INSERT INTO fixture VALUES (zeroblob(1024*1024))")
+    with state.transaction() as conn:
+        assert conn.execute("SELECT count(*) FROM fixture").fetchone()[0] == 0
+    monkeypatch.setattr(storage, "MAX_BACKUP_BYTES", 1)
+    path = tmp_path / "backups" / "backup.db"
+    with pytest.raises(ValueError, match="quota"):
+        state.backup(path)
+    assert not path.exists()
