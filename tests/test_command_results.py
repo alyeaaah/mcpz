@@ -1,155 +1,90 @@
-"""Command result shape, status, and MCP serialization tests."""
-
-import re
+"""Bounded noninteractive SSH result tests with synthetic channels."""
+import threading
 from types import SimpleNamespace
 
-from ssh_mcp_bridge.core.ssh_session import SshSession
-from ssh_mcp_bridge.models.results import CommandResult
-from ssh_mcp_bridge.services.mcp_service import McpService
+import pytest
+
+from ssh_mcp_bridge.core.ssh_session import OutcomeUnknown, SshSession
 
 
-class FakeStream:
-    """Paramiko-like command stream."""
+class FakeChannel:
+    def __init__(self, out=b"done", err=b"", status=0, stall=False):
+        self.out, self.err, self.status = out, err, status
+        self.stall, self.closed = stall, False
 
-    def __init__(self, data: str, exit_status: int | None = None):
-        self.data = data.encode()
-        if exit_status is not None:
-            self.channel = SimpleNamespace(recv_exit_status=lambda: exit_status)
+    def settimeout(self, _timeout): pass
+    def exec_command(self, _command): pass
+    def shutdown_write(self): pass
+    def recv_ready(self): return bool(self.out)
+    def recv_stderr_ready(self): return bool(self.err)
+    def recv(self, size):
+        data, self.out = self.out[:size], self.out[size:]
+        return data
 
-    def read(self):
-        return self.data
+    def recv_stderr(self, size):
+        data, self.err = self.err[:size], self.err[size:]
+        return data
 
-
-class FakeExecClient:
-    """Paramiko-like client for exec-mode tests."""
-
-    def __init__(self, stdout: str, stderr: str, exit_status: int):
-        self.stdout = stdout
-        self.stderr = stderr
-        self.exit_status = exit_status
-
-    def exec_command(self, command: str, timeout: int):
-        return (
-            FakeStream(""),
-            FakeStream(self.stdout, self.exit_status),
-            FakeStream(self.stderr),
-        )
+    def exit_status_ready(self): return not self.stall
+    def recv_exit_status(self): return self.status
+    def close(self): self.closed = True
 
 
-class FakeShellChannel:
-    """Paramiko-like shell that responds with an exit-status marker."""
-
-    def __init__(self, output: str, exit_status: int):
-        self.output = output
-        self.exit_status = exit_status
-        self.buffer = b""
-
-    def recv_ready(self):
-        return bool(self.buffer)
-
-    def recv(self, size: int):
-        chunk, self.buffer = self.buffer[:size], self.buffer[size:]
-        return chunk
-
-    def send(self, command: str):
-        start_marker = re.search(r"__START_[0-9a-f]+__", command).group()
-        end_marker = re.search(r"__END_[0-9a-f]+__", command).group()
-        self.buffer = f"{start_marker}\n{self.output}\n{end_marker}:{self.exit_status}\n".encode()
-        return len(command)
-
-    def close(self):
-        pass
-
-
-def make_session(mode: str) -> SshSession:
-    """Create a connected session without opening a network connection."""
-    host = SimpleNamespace(name="test-host")
-    session = SshSession(host, execution_mode=mode, disable_pager=False)
+def make_session(channel, mode="exec"):
+    session = SshSession(SimpleNamespace(name="one"), execution_mode=mode, disable_pager=False)
     session.connected = True
+    session.client = SimpleNamespace(close=lambda: None, get_transport=lambda: SimpleNamespace(
+        is_active=lambda: True, open_session=lambda **kw: channel))
     return session
 
 
-def test_exec_result_omits_command_and_always_includes_exit_status(caplog):
-    secret_command = "deploy --token super-secret"  # pragma: allowlist secret (synthetic example or test fixture)
-    session = make_session("exec")
-    session.client = FakeExecClient("done", "", 0)
-
-    with caplog.at_level("DEBUG"):
-        result = session.execute_command(secret_command)
-
-    assert result == CommandResult(host="test-host", output="done", success=True, exit_status=0)
-    assert "command" not in result.model_dump()
-    assert secret_command not in str(result.model_dump())
-    assert secret_command not in caplog.text
+def test_large_dual_streams_drain_with_caps():
+    channel = FakeChannel(b"a"*500000, b"b"*500000, 23)
+    result = make_session(channel).execute_command("/bin/true")
+    assert result.exit_status == 23 and not result.success and result.truncated
+    assert len(result.output) <= 65537
+    assert not channel.out and not channel.err and channel.closed
 
 
-def test_exec_failure_merges_stderr_and_reports_nonzero_status():
-    session = make_session("exec")
-    session.client = FakeExecClient("partial output", "permission denied", 23)
-
-    result = session.execute_command("deploy")
-
-    assert result == CommandResult(
-        host="test-host",
-        output="partial output\npermission denied",
-        success=False,
-        exit_status=23,
-    )
+def test_timeout_and_unknown_status_close_channel():
+    channel = FakeChannel(stall=True)
+    with pytest.raises(OutcomeUnknown):
+        make_session(channel).execute_command("/bin/true", timeout=0.03)
+    assert channel.closed
+    channel = FakeChannel(status=-1)
+    with pytest.raises(OutcomeUnknown):
+        make_session(channel).execute_command("/bin/true")
+    assert channel.closed
 
 
-def test_shell_result_reports_real_nonzero_exit_status_without_command(caplog):
-    secret_command = "deploy --token super-secret"  # pragma: allowlist secret (synthetic test fixture)
-    session = make_session("shell")
-    session.shell_channel = FakeShellChannel("permission denied", 7)
-
-    with caplog.at_level("DEBUG"):
-        result = session.execute_command(secret_command)
-
-    assert result == CommandResult(
-        host="test-host",
-        output="permission denied",
-        success=False,
-        exit_status=7,
-    )
-    assert "command" not in result.model_dump()
-    assert secret_command not in str(result.model_dump())
-    assert secret_command not in caplog.text
-
-
-def test_shell_success_reports_zero_status_and_preserves_multiline_output():
-    session = make_session("shell")
-    session.shell_channel = FakeShellChannel("first line\nsecond line", 0)
-
-    result = session.execute_command("printf 'first line\\nsecond line\\n'")
-
-    assert result == CommandResult(
-        host="test-host",
-        output="first line\nsecond line",
-        success=True,
-        exit_status=0,
-    )
-
-
-def test_working_directory_reads_typed_command_result():
-    session = make_session("exec")
-    session.client = FakeExecClient("/srv/application\n", "", 0)
-
-    assert session.get_working_directory() == "/srv/application"
+def test_cancel_and_shell_rejected():
+    event = threading.Event()
+    channel = FakeChannel(stall=True)
+    timer = threading.Timer(0.03, event.set)
+    timer.start()
+    try:
+        with pytest.raises(OutcomeUnknown):
+            make_session(channel).execute_command("/bin/true", cancel=event)
+    finally:
+        timer.join()
+    assert channel.closed
+    with pytest.raises(ValueError, match="Shared shell"):
+        make_session(FakeChannel(), mode="shell").execute_command("/bin/true")
 
 
 def test_service_rejects_raw_command_without_logging_or_ssh(caplog, tmp_path):
-    from types import SimpleNamespace
     from ssh_mcp_bridge.models.policy import PolicyDenied
+    from ssh_mcp_bridge.services.mcp_service import McpService
     from ssh_mcp_bridge.storage.identity import current_subject
     from ssh_mcp_bridge.storage.state import StateStore
-    import pytest
-
     secret_command = "deploy --token service-secret"  # pragma: allowlist secret (synthetic example or test fixture)
     manager = SimpleNamespace(config=SimpleNamespace(get_host=lambda host: SimpleNamespace(name=host)))
+    service = McpService(manager, StateStore(tmp_path / "private" / "state.db"))
     reset = current_subject.set("verified-test")
     try:
         with caplog.at_level("INFO"), pytest.raises(PolicyDenied):
-            McpService(manager, StateStore(tmp_path / "private" / "state.db")).execute_command("test-host", secret_command)
+            service.execute_command("test-host", secret_command)
     finally:
         current_subject.reset(reset)
+        service.jobs.stop()
     assert secret_command not in caplog.text

@@ -1,4 +1,5 @@
 import pytest
+import time
 from types import SimpleNamespace
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
@@ -23,9 +24,11 @@ def setup(tmp_path, monkeypatch):
     manager = SshSessionManager(config)
     calls = []
     monkeypatch.setattr(manager, "_get_or_create_session", lambda alias: SimpleNamespace(
-        execute_command=lambda command: calls.append((alias, command)) or SimpleNamespace(exit_status=0)))
+        execute_command=lambda command, **kwargs: calls.append((alias, command)) or SimpleNamespace(exit_status=0)))
     state = StateStore(tmp_path / "state" / "state.db")
-    return manager, McpService(manager, state), calls
+    service = McpService(manager, state)
+    yield manager, service, calls
+    service.jobs.stop()
 
 
 @pytest.mark.parametrize("subject,alias,operation,args", [
@@ -54,7 +57,13 @@ def test_allowed_service_audit_and_safe_projection(setup):
     reset = current_subject.set("oidc:alice")
     try:
         assert service.list_hosts() == [{"name": "one"}]
-        assert service.host_health("one") == {"host": "one", "check": "ssh", "healthy": True}
+        job = service.host_health("one")
+        for _ in range(100):
+            status = service.job_status(job["id"])
+            if status["state"] not in {"queued", "running"}:
+                break
+            time.sleep(0.01)
+        assert status["state"] == "succeeded"
         with pytest.raises(PolicyDenied):
             service.host_health("two")
         with pytest.raises(PolicyDenied):

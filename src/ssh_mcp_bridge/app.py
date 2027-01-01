@@ -111,6 +111,8 @@ class Application:
     def shutdown(self):
         """Shutdown the application gracefully."""
         logger.info("Shutting down application")
+        if self.service and isinstance(self.service, McpService):
+            self.service.jobs.stop()
         if self.session_manager:
             self.session_manager.stop()
         logger.info("Application shutdown complete")

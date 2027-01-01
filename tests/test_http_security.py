@@ -32,7 +32,7 @@ class FakeService:
     def visible_tools(self, subject):
         return {"list_hosts", "host_health"}
 
-    def host_health(self, host, check):
+    def host_health(self, host, check, idempotency_key=None):
         return {"host": host, "check": check, "healthy": True}
 
     def list_hosts(self):
@@ -516,7 +516,7 @@ def test_anonymous_rest_cannot_be_enabled():
 
 def test_mcp_preserves_expected_error_details_for_the_client():
     class FailingService(FakeService):
-        def host_health(self, host, check):
+        def host_health(self, host, check, idempotency_key=None):
             raise ValueError(f"Host not found: {host}")
 
     app = create_http_server(
@@ -543,7 +543,7 @@ def test_mcp_preserves_expected_error_details_for_the_client():
 
 def test_mcp_masks_unexpected_tool_error_details_from_client():
     class FailingService(FakeService):
-        def host_health(self, host, check):
+        def host_health(self, host, check, idempotency_key=None):
             raise RuntimeError("sensitive-backend-error")
 
     app = create_http_server(
@@ -613,6 +613,7 @@ def test_rest_compatibility_routes_share_auth_and_serialize_results():
             "output": "done",
             "success": True,
             "exit_status": 0,
+            "truncated": False,
         }
         assert (
             client.post(
@@ -812,7 +813,7 @@ def test_actual_policy_filters_remote_tools_and_denies_legacy_routes(remote_oidc
         Grant("oidc:operator-a", "one", "viewer", ("host.health",))]))
     calls = []
     monkeypatch.setattr(manager, "_get_or_create_session", lambda alias: SimpleNamespace(
-        execute_command=lambda command: calls.append((alias, command)) or SimpleNamespace(exit_status=0)))
+        execute_command=lambda command, **kwargs: calls.append((alias, command)) or SimpleNamespace(exit_status=0)))
     service = McpService(manager, StateStore(tmp_path / "state" / "state.db"))
     bearer = jwt.encode(claims, key, algorithm="RS256")
     other = jwt.encode({**claims, "sub": "operator-b"}, key, algorithm="RS256")
@@ -823,7 +824,15 @@ def test_actual_policy_filters_remote_tools_and_denies_legacy_routes(remote_oidc
         assert client.get("/api/v1/hosts", headers=denied).json() == []
         assert "host_health" in client.post("/mcp", headers=allowed, json=mcp_tools_list_request()).text
         assert "host_health" not in client.post("/mcp", headers=denied, json=mcp_tools_list_request()).text
-        assert client.post("/api/v1/host-health", headers=allowed, json={"host": "one"}).json()["healthy"]
+        job = client.post("/api/v1/host-health", headers=allowed, json={"host": "one"}).json()
+        assert job["state"] == "queued"
+        for _ in range(100):
+            status = client.get("/api/v1/jobs/" + job["id"], headers=allowed).json()
+            if status["state"] not in {"queued", "running"}:
+                break
+            time.sleep(0.01)
+        assert status["state"] == "succeeded"
+        assert client.get("/api/v1/jobs/" + job["id"], headers=denied).status_code == 403
         assert client.post("/api/v1/host-health", headers=denied, json={"host": "one"}).status_code == 403
         assert client.post("/api/v1/host-health", headers=allowed, json={"host": "two"}).status_code == 403
         assert client.post("/api/v1/host-health", headers=allowed, json={"host": "one", "check": "ssh;id"}).status_code == 422
@@ -835,6 +844,11 @@ def test_actual_policy_filters_remote_tools_and_denies_legacy_routes(remote_oidc
         response = client.post("/mcp", headers=allowed, json=req)
         assert "denied" in response.text
         req["params"] = {"name": "host_health", "arguments": {"host": "one", "check": "uptime"}}
-        assert "healthy" in client.post("/mcp", headers=allowed, json=req).text
+        assert "queued" in client.post("/mcp", headers=allowed, json=req).text
         assert "denied" in client.post("/mcp", headers=denied, json=req).text
+    for _ in range(100):
+        if len(calls) == 2:
+            break
+        time.sleep(0.01)
+    service.jobs.stop()
     assert calls == [("one", "/bin/true"), ("one", "/usr/bin/uptime")]

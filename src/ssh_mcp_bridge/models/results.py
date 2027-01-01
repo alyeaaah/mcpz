@@ -10,3 +10,4 @@ class CommandResult(BaseModel):
     output: str
     success: bool
     exit_status: int
+    truncated: bool = False

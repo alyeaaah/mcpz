@@ -64,8 +64,10 @@ class GrantDiscovery(Middleware):
         if name == "list_hosts":
             valid = not args
         elif name == "host_health":
-            valid = (set(args) <= {"host", "check"} and isinstance(args.get("host"), str)
+            valid = (set(args) <= {"host", "check", "idempotency_key"} and isinstance(args.get("host"), str)
                      and args.get("check", "ssh") in ("ssh", "uptime"))
+        elif name in {"job_status", "cancel_job"}:
+            valid = set(args) == {"job_id"} and isinstance(args.get("job_id"), str)
         else:
             valid = False
         if not valid:
@@ -123,9 +125,21 @@ def create_mcp_server(
 
     @mcp.tool()
     @visible_errors
-    def host_health(host: str, check: Literal["ssh", "uptime"] = "ssh") -> dict:
-        """Run an authorized, fixed read-only host health check. No raw output."""
-        return service.host_health(host, check)
+    def host_health(host: str, check: Literal["ssh", "uptime"] = "ssh", idempotency_key: str | None = None) -> dict:
+        """Queue an authorized fixed read-only check; poll job_status with the returned id."""
+        return service.host_health(host, check, idempotency_key)
+
+    @mcp.tool()
+    @visible_errors
+    def job_status(job_id: str) -> dict:
+        """Poll a job owned by the authenticated principal."""
+        return service.job_status(job_id)
+
+    @mcp.tool()
+    @visible_errors
+    def cancel_job(job_id: str) -> dict:
+        """Request cancellation; does not prove remote work stopped."""
+        return service.cancel_job(job_id)
 
     logger.info("MCPZ typed tools registered")
     return mcp

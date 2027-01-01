@@ -62,3 +62,22 @@ def test_redaction():
         assert "synthetic" not in redact(value)
         assert "PRIVATE KEY" not in redact(value)
         assert "[REDACTED]" in redact(value)
+
+
+def test_migration_from_v1_retains_audit(tmp_path):
+    from ssh_mcp_bridge.storage.state import SCHEMA
+    directory = tmp_path / "state"
+    directory.mkdir(mode=0o700)
+    path = directory / "state.db"
+    path.touch(mode=0o600)
+    with sqlite3.connect(path) as conn:
+        for statement in SCHEMA:
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version=1")
+        conn.execute("INSERT INTO audit_events VALUES (?,?,?,?,?,?,?,?,?)",
+                     ("historical", "actor", "one", "policy", "allowed", "request", None, None, 1))
+    migrated = StateStore(path)
+    assert migrated.export_audit()[0]["id"] == "historical"
+    with migrated.transaction() as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert {"args_json", "cancel_requested"} <= {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}

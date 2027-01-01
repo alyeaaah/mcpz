@@ -1,6 +1,7 @@
 """Logging configuration."""
 
 import logging
+from logging.handlers import RotatingFileHandler
 import sys
 from pathlib import Path
 from typing import Optional
@@ -32,7 +33,7 @@ def setup_logging(
 
     if log_file:
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_file)
+        file_handler = RotatingFileHandler(log_file, maxBytes=1_048_576, backupCount=3)
         handlers.append(file_handler)
 
     for handler in handlers:
