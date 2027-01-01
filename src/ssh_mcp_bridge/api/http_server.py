@@ -7,6 +7,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastmcp.server.auth import MultiAuth, RemoteAuthProvider
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
@@ -18,6 +19,8 @@ from ssh_mcp_bridge.api.mcp_server import create_mcp_server
 from ssh_mcp_bridge.api.rate_limiter import SlidingWindowRateLimiter
 from ssh_mcp_bridge.models.config import ServerConfig
 from ssh_mcp_bridge.services.mcp_service import McpService
+from ssh_mcp_bridge.storage.identity import current_subject
+from ssh_mcp_bridge.storage.redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -300,7 +303,7 @@ def create_http_server(
 
     async def verify_authentication(
         credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
-    ) -> dict:
+    ):
         """Verify authentication and rate limit for REST API endpoints."""
         if fastmcp_auth is None:
             result = {"auth_type": "none"}
@@ -330,7 +333,15 @@ def create_http_server(
         if not rest_rate_limiter.allow(client_id):
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
-        return result
+        reset = current_subject.set(client_id)
+        try:
+            yield result
+        finally:
+            current_subject.reset(reset)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request, _error):
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
 
     @app.get("/")
     async def root():
@@ -364,7 +375,7 @@ def create_http_server(
         try:
             return service.execute_command(request.host, request.command)
         except ValueError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail=redact(str(e)))
         except Exception as error:
             raise _internal_server_error("Command execution", error) from None
 
@@ -374,7 +385,7 @@ def create_http_server(
         try:
             return service.get_working_directory(request.host)
         except ValueError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail=redact(str(e)))
         except Exception as error:
             raise _internal_server_error("Getting working directory", error) from None
 
@@ -392,9 +403,9 @@ def create_http_server(
         try:
             return service.stat_remote_path(request.host, request.remote_path)
         except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(status_code=400, detail=redact(str(e)))
         except FileNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail=redact(str(e)))
         except Exception as error:
             raise _internal_server_error("Reading remote path metadata", error) from None
 
@@ -404,9 +415,9 @@ def create_http_server(
         try:
             return service.list_remote_directory(request.host, request.remote_path, request.limit)
         except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(status_code=400, detail=redact(str(e)))
         except FileNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail=redact(str(e)))
         except Exception as error:
             raise _internal_server_error("Listing remote directory", error) from None
 
@@ -421,9 +432,9 @@ def create_http_server(
                 request.overwrite,
             )
         except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(status_code=400, detail=redact(str(e)))
         except FileNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail=redact(str(e)))
         except Exception as error:
             raise _internal_server_error("Downloading file", error) from None
 
@@ -438,9 +449,9 @@ def create_http_server(
                 request.overwrite,
             )
         except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(status_code=400, detail=redact(str(e)))
         except FileNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail=redact(str(e)))
         except Exception as error:
             raise _internal_server_error("Uploading file", error) from None
 

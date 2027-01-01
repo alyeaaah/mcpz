@@ -246,6 +246,10 @@ class SshSessionManager:
     def _validate_local_path(self, path: Path) -> Path:
         """Validate a local path against the configured allowlist."""
         resolved_path = path.expanduser().resolve(strict=False)
+        protected = [Path(self.config.security.state_path).expanduser().absolute().parent]
+        protected.extend(Path(host.private_key_path).parent for host in self.config.hosts)
+        if any(self._is_relative_to(resolved_path, root.resolve()) for root in protected):
+            raise ValueError("Protected runtime path")
         allowed_paths = [
             Path(allowed).expanduser().resolve(strict=False)
             for allowed in self.config.security.allowed_local_paths

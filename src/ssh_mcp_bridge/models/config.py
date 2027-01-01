@@ -146,6 +146,7 @@ class SecurityConfig:
     allowed_local_paths: List[str] = field(default_factory=lambda: ["/tmp"])
     allowed_remote_write_paths: List[str] = field(default_factory=lambda: ["~", "/tmp"])
     max_file_transfer_mb: int = 100
+    state_path: str = field(default_factory=lambda: os.getenv("MCPZ_STATE_PATH", "~/.local/share/mcpz/state.db"))
 
     def __post_init__(self):
         """Expand local allowlist paths."""

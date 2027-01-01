@@ -20,12 +20,14 @@ services:
       - IDP_ISSUER=${IDP_ISSUER:-}
       - IDP_AUDIENCE=${IDP_AUDIENCE:-}
       - IDP_JWKS_URI=${IDP_JWKS_URI:-}
+      - MCPZ_STATE_PATH=/var/lib/mcpz/state.db
       - BASE_URL=${BASE_URL:-}
 
     # Mount configuration and SSH keys
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./runtime/ssh:/home/mcpuser/.ssh:ro
+      - ./runtime/state:/var/lib/mcpz
       - ./logs:/app/logs
 
     # HTTP mode

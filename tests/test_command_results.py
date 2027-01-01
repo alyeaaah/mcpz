@@ -139,15 +139,26 @@ def test_working_directory_reads_typed_command_result():
     assert session.get_working_directory() == "/srv/application"
 
 
-def test_service_logs_command_metadata_without_command_text(caplog):
+def test_service_logs_command_metadata_without_command_text(caplog, tmp_path):
     secret_command = "deploy --token service-secret"  # pragma: allowlist secret (synthetic example or test fixture)
 
+    from types import SimpleNamespace
+    from ssh_mcp_bridge.storage.identity import current_subject
+    from ssh_mcp_bridge.storage.state import StateStore
+
     class FakeManager:
+        config = SimpleNamespace(get_host=lambda host: SimpleNamespace(name=host))
+
         def execute_command(self, host: str, command: str):
             return CommandResult(host=host, output="done", success=True, exit_status=0)
 
-    with caplog.at_level("INFO"):
-        result = McpService(FakeManager()).execute_command("test-host", secret_command)
+    reset = current_subject.set("verified-test")
+    try:
+        with caplog.at_level("INFO"):
+            result = McpService(FakeManager(), StateStore(tmp_path / "private" / "state.db")).execute_command("test-host", secret_command)
+    finally:
+        current_subject.reset(reset)
+    assert result.output == "[untrusted output omitted]"
 
     assert result.success is True
     assert "length=29" in caplog.text
