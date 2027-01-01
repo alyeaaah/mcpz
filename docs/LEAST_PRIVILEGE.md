@@ -108,7 +108,11 @@ sshd/sudo rules only through the operator channel, never enable broad
 root access as rollback. Retain target replay markers at least through
 their proof validity window; safely remove expired markers under
 operator-controlled retention (prefer >=24 h). Never delete active
-markers or restore a stale replay store while old proofs are valid.
+markers or restore a stale replay store while old proofs are valid. The helper
+refuses new mutations at 4096 replay markers and key changes at 256 key backups;
+export and prune expired markers and old backups via the independent operator
+channel. File staging is serialized to enforce aggregate quotas. Do not purge
+uncertain operation evidence.
 
 ## Verification
 

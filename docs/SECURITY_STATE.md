@@ -26,7 +26,7 @@ Use operator-local Python (same locked environment and service UID,
 never an MCP tool) with `StateStore(Path(...))`. Its `backup(destination)`
 uses SQLite's consistent online backup API, verifies integrity and
 refuses to overwrite a backup. Store backups only in a private directory
-on encrypted storage and apply an external backup retention policy.
+on encrypted storage and apply an external backup retention policy. The application also caps a backup directory at 128 files and 256 MiB; export and remove old verified backups before reaching the limit. SQLite growth is capped at 64 MiB per connection; readiness fails at 90% live page use. Prune completed history and preserve uncertain jobs. Existing oversized databases require offline backup/compaction rather than automatic deletion.
 `export_audit(limit=1000, since=...)` returns bounded metadata for external
 audit export; `prune_audit(retention_days=...)` explicitly removes expired
 audit rows. Set policy per operational needs and export before pruning.
@@ -45,7 +45,7 @@ the verified pre-migration backup.
 
 Legacy unrestricted output is withheld at the service boundary until typed
 operations provide safe projections. Recognizable PEM/token/environment
-values are redacted as defense in depth; regex redaction alone cannot
+values and sensitive structured fields are redacted as defense in depth; recognizable credential material is refused in approval arguments and target previews. Regex redaction alone cannot
 guarantee arbitrary text is non-sensitive. The remaining security policy
 and job issues are mandatory before any deployment. Run
 `python -m pytest tests/test_security_state.py tests/test_http_security.py`

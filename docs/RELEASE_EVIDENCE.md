@@ -1,8 +1,7 @@
 # Release evidence: 3.0.0rc1
 
 Recorded 2027-01-01 on one Apple silicon developer machine with Docker Desktop.
-Every server, key, identity and certificate was synthetic and disposable. GitHub CI
-has not run on this code.
+Every server, key, identity and certificate was synthetic and disposable. The results below are the original developer-machine evidence, not a validation of later commits. The stabilization integration PR must pass full GitHub CI and a fresh staging batch before release.
 
 **Verdict: not ready for real servers.** The checks below pass, but the open items
 need the owner first.
@@ -33,7 +32,7 @@ by the concurrency limits. Clients must retry; this is deliberate, not a queue.
 
 | Item | Why it is open |
 | --- | --- |
-| Operating system packages in the image | No image scanner was available. Python packages were audited; Debian packages were not |
+| Operating system packages in the image | Trivy image scan added to the stabilization CI gate; passing evidence is still required |
 | Real identity provider | Sign-in was tested only against synthetic tokens and a fake provider |
 | ChatGPT and Claude connectors | Need the owner's accounts and a public address |
 | Gemini CLI and Claude Code | Connection only; no model called a tool |
@@ -44,6 +43,6 @@ by the concurrency limits. Clients must retry; this is deliberate, not a queue.
 | Host Nginx to the container | Rehearsed with a proxy container; check `trusted_proxy_ips` on the real host |
 | Firewall rules, off-site backup | Described in the runbook, not rehearsed |
 | Independent review | Code and tests were written by the same AI assistant |
-| GitHub batch CI and branch protection | Needs the branches pushed |
+| GitHub batch CI and branch protection | Requires successful full batch on the exact staging SHA and owner-configured required branch rules |
 
 Issues #25, #26 and #27 stay open until their items here are closed.

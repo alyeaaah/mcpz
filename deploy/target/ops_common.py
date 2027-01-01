@@ -57,7 +57,7 @@ def _demote(user):
 
 
 def run(argv, *, timeout=30, cap=256 * 1024, data=None, env=None, cwd="/", user=None,
-        clip=False, sink=None):
+        clip=False, sink=None, sink_limit=None):
     """Run fixed argv without a shell; cap memory and kill the group on timeout.
 
     With clip, output past the cap is discarded and flagged; otherwise it fails closed.
@@ -68,14 +68,14 @@ def run(argv, *, timeout=30, cap=256 * 1024, data=None, env=None, cwd="/", user=
             source.write(data)
             source.seek(0)
         process = subprocess.Popen(argv, stdin=source if data is not None else subprocess.DEVNULL,
-                                   stdout=sink if sink is not None else subprocess.PIPE,
+                                   stdout=sink if sink is not None and sink_limit is None else subprocess.PIPE,
                                    stderr=subprocess.PIPE, env={**ENV, **(env or {})}, cwd=cwd,
                                    close_fds=True, start_new_session=True, **options)
     deadline = time.monotonic() + timeout
     buffers = {process.stderr: bytearray()}
     if process.stdout is not None:
         buffers[process.stdout] = bytearray()
-    streams, truncated = set(buffers), False
+    streams, truncated, written = set(buffers), False, 0
     try:
         while streams:
             remaining = deadline - time.monotonic()
@@ -86,6 +86,12 @@ def run(argv, *, timeout=30, cap=256 * 1024, data=None, env=None, cwd="/", user=
                 chunk = os.read(stream.fileno(), 65536)
                 if not chunk:
                     streams.discard(stream)
+                    continue
+                if stream is process.stdout and sink is not None and sink_limit is not None:
+                    if len(chunk) > sink_limit - written:
+                        raise Denied("archive exceeds storage quota")
+                    sink.write(chunk)
+                    written += len(chunk)
                     continue
                 room = cap - len(buffers[stream])
                 buffers[stream].extend(chunk[:max(0, room)])
@@ -215,6 +221,45 @@ def atomic_write(path, data, mode=0o644):
         Path(name).unlink(missing_ok=True)
         raise
     fsync_dir(path.parent)
+
+
+def open_directory(path):
+    """Walk absolute paths through directory fds; never follow a symlink."""
+    if not path.is_absolute() or ".." in path.parts:
+        raise Denied("unsafe directory path")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_regular(path, limit, *, private=False):
+    """Capture an immutable bounded copy without following path links."""
+    try:
+        parent = open_directory(path.parent)
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+        with os.fdopen(fd, "rb") as handle:
+            before = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit
+                    or private and (before.st_uid != OWNER_UID or before.st_mode & 0o077)):
+                raise Denied("unsafe or oversized file")
+            data = handle.read(limit + 1)
+            after = os.fstat(handle.fileno())
+            if (len(data) != before.st_size or len(data) > limit or after.st_size != before.st_size
+                    or after.st_mtime_ns != before.st_mtime_ns or after.st_ctime_ns != before.st_ctime_ns):
+                raise Denied("file changed while being read")
+            return data
+    except OSError:
+        raise Denied("file is unavailable or uses unsafe links") from None
 
 
 def private_dir(path):

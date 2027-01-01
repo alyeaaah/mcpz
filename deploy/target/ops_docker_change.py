@@ -11,6 +11,8 @@ from ops_docker import (MANAGED, NAME, PROJECT_LABEL, ask, docker, in_scope, ins
 LABEL = f"{MANAGED}=true"
 VOLUMES_ROOT = Path("/var/lib/docker/volumes")
 TAR = "/usr/bin/tar"
+MAX_VOLUME_ARCHIVES = 128
+MAX_VOLUME_BACKUPS = 2 * 1024 * 1024 * 1024
 
 
 def exists(kind, name):
@@ -87,6 +89,18 @@ def measure(path):
     return int(output.text.split()[0])
 
 
+def backup_budget():
+    directory = private_dir(ops_common.STATE / "volume-backups")
+    total, count = 0, 0
+    for item in directory.iterdir():
+        info = ops_common.trusted(item, private=True)
+        total += info.st_size
+        count += 1
+    if count >= MAX_VOLUME_ARCHIVES or total >= MAX_VOLUME_BACKUPS:
+        raise Denied("volume backup quota exceeded; export and prune backups")
+    return MAX_VOLUME_BACKUPS - total
+
+
 def volume_plan(args):
     fields(args, action=("create", "remove"), name=NAME)
     if args["action"] == "create":
@@ -101,7 +115,7 @@ def volume_plan(args):
         raise Denied("volume is used by a container")
     size, limit = measure(mountpoint(item)), settings().get("max_backup_mb", 1024) * 1024 * 1024
     free = os.statvfs(ops_common.STATE)
-    if size > limit or size * 2 > free.f_bavail * free.f_frsize:
+    if size > limit or size > backup_budget() or size * 2 > free.f_bavail * free.f_frsize:
         raise Denied("volume is too large for the required backup")
     return {"action": "remove", "resource": project("volume", item), "bytes": size,
             "warning": "Permanently deletes this volume after writing a root-only backup archive on the target.",
@@ -113,13 +127,15 @@ def volume_apply(args, preview, job):
     if args["action"] == "create":
         mutate("volume", "create", "--driver", "local", "--label", LABEL, name, reason="volume could not be created")
         return {"created": name}
+    remaining = backup_budget()
+    limit = min(remaining, settings().get("max_backup_mb", 1024) * 1024 * 1024)
     archive = private_dir(ops_common.STATE / "volume-backups") / f"{job}-{name}.tar"
     source = mountpoint(scoped("volume", name))
     fd = os.open(archive, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "wb") as handle:
             result = run([TAR, "--numeric-owner", "--xattrs", "--acls", "-C", str(source), "-cf", "-", "."],
-                         timeout=600, sink=handle, clip=True)
+                         timeout=600, sink=handle, sink_limit=limit, clip=True)
             os.fsync(handle.fileno())
         listed = run([TAR, "-tf", str(archive)], timeout=300, clip=True, cap=1024)
     except BaseException:

@@ -342,7 +342,7 @@ def export(name, revision, destination):
     staging = Path(tempfile.mkdtemp(prefix=".export-", dir=destination))
     try:
         with tempfile.TemporaryFile() as archive:
-            if git(name, "archive", "--format=tar", revision, timeout=120, sink=archive).code != 0:
+            if git(name, "archive", "--format=tar", revision, timeout=120, sink=archive, sink_limit=MAX_BYTES + MAX_FILES * 4096).code != 0:
                 raise Denied("the revision cannot be exported")
             archive.seek(0)
             with tarfile.open(fileobj=archive, mode="r:") as bundle:

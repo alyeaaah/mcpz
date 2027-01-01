@@ -6,9 +6,10 @@ import re
 import shutil
 import stat
 import time
+import tempfile
 
 import ops_common
-from ops_common import (Denied, Failed, boolean, fields, integer, names, optional, private_dir, sha256, trusted)
+from ops_common import (Denied, Failed, boolean, fields, integer, names, optional, private_dir, sha256, atomic_write)
 from ops_docker import (CAPABILITIES, DIGEST, LOG_OPTIONS, NAME, PINNED, PROJECT_LABEL, docker, health_of,
                         image_allowed, inspect_all, labels_of, listing, port_allowed, project, scoped, settings)
 from ops_docker_change import LABEL, exists, mutate
@@ -80,30 +81,51 @@ def check_dockerfile(text):
 
 
 def tree_digest(root, destination=None):
-    """Hash (and optionally copy) a tree of regular files without following links."""
+    """Hash and optionally copy regular files through no-follow directory fds."""
     entries, total = [], 0
-    for directory, folders, files in os.walk(root, followlinks=False):
-        folders[:] = sorted(f for f in folders if f != ".git")
-        relative = Path(directory).relative_to(root)
+    def visit(fd, relative):
+        nonlocal total
         if destination is not None:
             (destination / relative).mkdir(mode=0o755, exist_ok=True)
-        for name in [*folders, *files]:
-            if stat.S_ISLNK((Path(directory) / name).lstat().st_mode):
+        for name in sorted(os.listdir(fd)):
+            if name == ".git":
+                continue
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
                 raise Denied("build context contains a symbolic link")
-        for name in sorted(files):
-            fd = os.open(Path(directory) / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as handle:
-                info = os.fstat(fd)
-                total += info.st_size
-                if not stat.S_ISREG(info.st_mode) or len(entries) >= MAX_FILES or total > MAX_BYTES:
+            if stat.S_ISDIR(info.st_mode):
+                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    visit(child, relative / name)
+                finally:
+                    os.close(child)
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Denied("build context contains special files or hard links")
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as handle:
+                before = os.fstat(handle.fileno())
+                if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                        or len(entries) >= MAX_FILES or before.st_size > MAX_BYTES - total):
                     raise Denied("build context is too large or contains special files")
-                data = handle.read(info.st_size + 1)
-            executable = bool(info.st_mode & 0o100)
+                data = handle.read(min(before.st_size + 1, MAX_BYTES - total + 1))
+                after = os.fstat(handle.fileno())
+                if len(data) != before.st_size or after.st_size != before.st_size or after.st_mtime_ns != before.st_mtime_ns or after.st_ctime_ns != before.st_ctime_ns:
+                    raise Denied("build context changed while being read")
+            total += len(data)
+            executable = bool(before.st_mode & 0o100)
             entries.append([str(relative / name), executable, sha256(data)])
             if destination is not None:
                 target = destination / relative / name
                 target.write_bytes(data)
                 target.chmod(0o755 if executable else 0o644)
+    try:
+        fd = ops_common.open_directory(root)
+        try:
+            visit(fd, Path("."))
+        finally:
+            os.close(fd)
+    except (OSError, RecursionError):
+        raise Denied("build context is unavailable or contains unsafe links") from None
     return sha256(json.dumps(sorted(entries)))
 
 
@@ -113,7 +135,7 @@ def describe_build(path, dockerfile):
         raise Denied("invalid dockerfile name")
     try:
         root = path.resolve(strict=True)
-        text = (root / dockerfile).read_text(encoding="utf-8")
+        text = ops_common.read_regular(root / dockerfile, 64 * 1024).decode("utf-8")
     except (OSError, UnicodeError):
         raise Denied("build context is unavailable") from None
     if root != path:
@@ -135,6 +157,10 @@ def build_image(description, tag, job, labels=()):
     try:
         if tree_digest(Path(description["context"]), workspace) != description["digest"]:
             raise Failed("build context changed after approval")
+        # Recheck the actual Dockerfile in the hashed private copy.
+        copied = ops_common.read_regular(workspace / description["dockerfile"], 64 * 1024).decode("utf-8")
+        if check_dockerfile(copied) != description["base_images"]:
+            raise Failed("dockerfile changed after approval")
         flags = [part for label in (LABEL, *labels) for part in ("--label", label)]
         mutate("build", "--quiet", "--network", description["network"], "--file", str(workspace / description["dockerfile"]),
                "--tag", tag, *flags, str(workspace), reason="image build failed", timeout=780)
@@ -206,20 +232,24 @@ def environment_file(name):
     return read_environment(Path(path))
 
 
-def read_environment(path):
+def read_environment_bytes(path):
     try:
-        trusted(path, private=True)
-        rows = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+        data = ops_common.read_regular(path, 64 * 1024, private=True)
+        rows = [line.strip() for line in data.decode("utf-8").splitlines()]
     except (OSError, UnicodeError):
         raise Denied("environment file is unavailable") from None
     keys = []
     for row in rows:
         if row and not row.startswith("#"):
             key, separator, _ = row.partition("=")
-            if not separator or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", key):
-                raise Denied("environment file has an invalid line")
+            if not separator or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", key) or key in keys:
+                raise Denied("environment file has an invalid or duplicate line")
             keys.append(key)
-    return path, sorted(set(keys))
+    return data, sorted(keys)
+
+
+def read_environment(path):
+    return path, read_environment_bytes(path)[1]
 
 
 def memory_limit():
@@ -251,7 +281,7 @@ def command_valid(value):
         isinstance(c, str) and 1 <= len(c) <= 1024 and c.isprintable() for c in value)
 
 
-def create_plan(args):
+def prepare_create(args):
     if not ports_valid(args.get("ports")):
         raise Denied("published ports are not approved in the target policy")
     fields(args, name=NAME, image=PINNED + "|" + DIGEST, command=command_valid, environment_file=optional(NAME),
@@ -268,10 +298,18 @@ def create_plan(args):
     for volume in args["volumes"]:
         scoped("volume", volume["name"])
     path, keys = environment_file(args["environment_file"])
+    data, checked = read_environment_bytes(path) if path else (None, [])
+    if checked != keys:
+        raise Denied("environment names changed during planning")
     preview = {**args, "action": "create", "environment_names": keys, "published_on": "127.0.0.1",
                "security": "All capabilities dropped except those listed, no new privileges, 256 process limit",
                "rollback": "The new container is removed if it does not become healthy."}
-    return preview, [image["Id"], sha256(path.read_bytes()) if path else None]
+    return preview, [image["Id"], sha256(data) if data is not None else None], (image["Id"], data)
+
+
+def create_plan(args):
+    preview, state, _ = prepare_create(args)
+    return preview, state
 
 
 def wait_healthy(name, timeout):
@@ -291,8 +329,12 @@ def wait_healthy(name, timeout):
         time.sleep(0.5)
 
 
-def create_apply(args, preview, job):
-    path, _ = environment_file(args["environment_file"])
+def create_apply(args, preview, job, prepared=None):
+    if prepared is None:
+        raise Denied("verified container snapshot required")
+    identity, environment = prepared
+    if scoped("image", args["image"])["Id"] != identity:
+        raise Denied("container image identity changed")
     flags = ["--label", LABEL, "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--pids-limit", "256",
              "--memory", f"{args['memory_mb']}m", "--cpus", str(args["cpus"]), "--restart", "unless-stopped",
              "--log-driver", "json-file"]
@@ -302,12 +344,16 @@ def create_apply(args, preview, job):
     flags += [part for v in args["volumes"] for part in
               ("--volume", f"{v['name']}:{v['target']}" + (":ro" if v["read_only"] else ""))]
     flags += ["--network", args["network"]] if args["network"] else []
-    flags += ["--env-file", str(path)] if path else []
     flags += ["--user", args["user"]] if args["user"] else []
     flags += ["--read-only", "--tmpfs", "/tmp"] if args["read_only"] else []
     try:
-        mutate("run", "--detach", "--pull", "never", "--name", args["name"], *flags, args["image"], *args["command"],
-               reason="container could not be started", timeout=120)
+        with tempfile.TemporaryDirectory(prefix=".environment-", dir=private_dir(ops_common.STATE / "container-env")) as directory:
+            if environment is not None:
+                path = Path(directory) / "environment"
+                atomic_write(path, environment, 0o600)
+                flags += ["--env-file", str(path)]
+            mutate("run", "--detach", "--pull", "never", "--name", args["name"], *flags, identity, *args["command"],
+                   reason="container could not be started", timeout=120)
         healthy, summary = wait_healthy(args["name"], args["health_timeout"])
     except Failed:
         docker("container", "rm", "--force", args["name"], clip=True)

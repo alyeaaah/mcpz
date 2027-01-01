@@ -139,3 +139,20 @@ def test_environment_file_exposes_names_only(target, tmp_path):
     path.chmod(0o640)
     with pytest.raises(common.Denied):
         operations.ops_docker_run.read_environment(path)
+
+
+def test_no_follow_context_and_bounded_archive(target, tmp_path):
+    operations, common, _ = target
+    import os
+    import sys
+    root = tmp_path.resolve() / "context"
+    root.mkdir()
+    file = root / "file"
+    file.write_text("fixture")
+    os.link(file, root / "hardlink")
+    with pytest.raises(common.Denied, match="hard links"):
+        operations.ops_docker_run.tree_digest(root)
+    with (tmp_path / "archive").open("wb") as sink:
+        with pytest.raises(common.Denied, match="quota"):
+            common.run([sys.executable, "-c", "print('a' * 200)"], sink=sink, sink_limit=50)
+    assert (tmp_path / "archive").stat().st_size <= 50

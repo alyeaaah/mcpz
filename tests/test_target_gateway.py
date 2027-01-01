@@ -39,7 +39,7 @@ def gateway(tmp_path, monkeypatch):
         Grant("oidc:requester", "one", "operator", ("services.change", "services.list")),
         Grant("oidc:approver", "one", "approver", ("services.change",)),
     ], security=SecurityConfig(writes_enabled=True, state_path=str(path), approval_signing_key_path=str(signer))))
-    responses = {"mcpz-op-plan-v1": (0, {"status": "ok", "state": "a" * 64, "preview": {"note": "API_TOKEN=hunter2"}}),
+    responses = {"mcpz-op-plan-v1": (0, {"status": "ok", "state": "a" * 64, "preview": {"note": "reviewed service restart"}}),
                  "mcpz-op-query-v1": (0, {"status": "ok", "result": {"log": "PASSWORD=hunter2"}}),
                  "mcpz-op-apply-v1": (0, {"status": "succeeded", "result": {"active": "active"}})}
     calls = []
@@ -94,7 +94,7 @@ def test_reads_require_grant_and_are_redacted(gateway):
 
 def test_approved_apply_is_signed_over_operation_args_and_state(gateway):
     plan = gateway.service.plan_target("one", "services.change", CHANGE)
-    assert plan["plan"]["preview"] == {"note": "[REDACTED]"}
+    assert plan["plan"]["preview"] == {"note": "reviewed service restart"}
     assert not any(call[0] == "mcpz-op-apply-v1" for call in gateway.calls)
     status = finish(gateway, plan)
     assert status["state"] == "succeeded" and status["result"]["detail"] == {"active": "active"}
@@ -152,3 +152,15 @@ def test_every_target_operation_has_a_typed_tool(gateway):
             with pytest.raises(Exception, match="denied"):
                 await mcp.call_tool("plan_services_change", bad)
     asyncio.run(exercise())
+
+
+def test_sensitive_preview_cannot_be_approved(gateway):
+    gateway.responses["mcpz-op-plan-v1"] = (0, {"status": "ok", "state": "a" * 64,
+                                              "preview": {"password": "synthetic-value"}})  # pragma: allowlist secret (synthetic fixture)
+    with pytest.raises(PolicyDenied, match="credential-like"):
+        gateway.manager.preview_target_operation("one", "services.change", CHANGE)
+    # Public service intentionally returns only the fixed policy error.
+    with pytest.raises(PolicyDenied, match="denied by policy"):
+        gateway.service.plan_target("one", "services.change", CHANGE)
+    with gateway.service.state.transaction() as conn:
+        assert conn.execute("SELECT count(*) FROM plans").fetchone()[0] == 0

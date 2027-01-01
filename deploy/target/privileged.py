@@ -21,6 +21,8 @@ SYSTEMCTL = "/usr/bin/systemctl"
 UNIT = "mcpz-managed.service"
 AUTH_FILE = Path("/etc/ssh/authorized_keys/mcpz-agent")
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "SYSTEMD_PAGER": "cat"}
+MAX_REPLAY_MARKERS = 4096
+MAX_KEY_BACKUPS = 256
 
 
 def private_regular(path, *, directory=False):
@@ -94,6 +96,8 @@ def update_authorized(operation, fields, job):
         if replacement == public or replacement not in existing or public not in existing or len(existing) < 2:
             raise ValueError("Replacement required before revoke")
         entries = [(blob, line) for blob, line in entries if blob != public]
+    if sum(1 for _ in STATE.glob("*.authorized.bak")) >= MAX_KEY_BACKUPS:
+        raise ValueError("Key backup quota exceeded")
     backup = STATE / (job + ".authorized.bak")
     fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as handle:
@@ -192,6 +196,17 @@ def read_file():
 
 
 def stage_file():
+    # Stage is intentionally separate from write approval. Serialize streams
+    # so concurrent requests cannot race the aggregate upload quota.
+    fd = os.open(STATE / "stage.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _stage_file()
+    finally:
+        os.close(fd)
+
+
+def _stage_file():
     result = subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/mcpz/write_files.py"],
                             stdin=0, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, timeout=120, env=ENV)
@@ -320,6 +335,10 @@ def main(argv):
             actual = (state_digest() if operation == "restart" else
                       key_state_digest() if operation in {"key-enroll", "key-revoke"} else expected)
             if actual != expected or os.path.lexists(CONFIG / "STOP_WRITES") or int(expiry) <= int(time.time()):
+                return 65
+            # Refuse further changes when the operator retention budget is full.
+            # Never automatically discard markers: preserve replay protection.
+            if sum(1 for entry in STATE.iterdir() if re.fullmatch(r"[a-f0-9]{32}", entry.name)) >= MAX_REPLAY_MARKERS:
                 return 65
             # Root-only one-use marker is durable BEFORE attempting restart.
             marker = os.open(STATE / job, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)

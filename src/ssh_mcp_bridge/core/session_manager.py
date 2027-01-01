@@ -344,7 +344,9 @@ class SshSessionManager:
         state, impact = payload.get("state"), payload.get("preview")
         if not isinstance(state, str) or not re.fullmatch(r"[a-f0-9]{64}", state) or not isinstance(impact, dict):
             raise PolicyDenied("Target helper returned an invalid plan")
-        return state, redact_data(impact)
+        if redact_data(impact) != impact:
+            raise PolicyDenied("Target preview contains credential-like material; narrow or sanitize the plan")
+        return state, impact
 
     def preview_write_precondition(self, host: str, operation: str, args: dict):
         self.policy.authorize_plan(current_subject.get(), host, operation, args)

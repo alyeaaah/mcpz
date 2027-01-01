@@ -31,24 +31,35 @@ MAX_REQUEST = 16 * 1024
 MAX_PREVIEW = 20 * 1024
 
 
+def plan_digest(operation, args, preview, state):
+    if len(common.canonical(preview)) > MAX_PREVIEW:
+        raise common.Denied("plan is too large to review; narrow the request")
+    return common.sha256(common.canonical(
+        {"operation": operation, "args": args, "preview": preview, "state": state}))
+
+
 def build_plan(operation, args):
     if operation not in WRITES:
         raise common.Denied("unknown operation")
     preview, state = WRITES[operation][0](args)
-    if len(common.canonical(preview)) > MAX_PREVIEW:
-        raise common.Denied("plan is too large to review; narrow the request")
-    # Binds everything the approver sees and every precondition it rests on.
-    digest = common.sha256(common.canonical(
-        {"operation": operation, "args": args, "preview": preview, "state": state}))
-    return preview, digest
+    return preview, plan_digest(operation, args, preview, state)
 
 
 def apply(operation, args, expected, job):
     try:
-        preview, digest = build_plan(operation, args)
+        # Compose apply must use the same snapshot that was checked here.
+        if operation in {"compose.deploy", "compose.rollback", "docker.create"}:
+            prepare = {"compose.deploy": ops_compose.prepare_deploy, "compose.rollback": ops_compose.prepare_rollback,
+                       "docker.create": ops_docker_run.prepare_create}[operation]
+            preview, state, prepared = prepare(args)
+            digest = plan_digest(operation, args, preview, state)
+        else:
+            preview, digest = build_plan(operation, args)
+            prepared = None
         if digest != expected:
             return 65, {"status": "denied", "reason": "target state changed after approval"}
-        result = WRITES[operation][1](args, preview, job)
+        result = (WRITES[operation][1](args, preview, job, prepared) if prepared is not None
+                  else WRITES[operation][1](args, preview, job))
         return 0, {"status": "succeeded", "result": result}
     except common.Denied as error:
         return 65, {"status": "denied", "reason": str(error)}

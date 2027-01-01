@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 )
 def test_release_gate(tmp_path, overrides, allowed):
     workflow = yaml.load((ROOT / ".github/workflows/tests.yml").read_text(), Loader=yaml.BaseLoader)
-    assert workflow["on"]["pull_request"]["branches"] == ["main"]
+    assert workflow["on"]["pull_request"]["branches"] == ["main", "staging"]
     assert workflow["on"]["push"]["paths"] == ["ci/batch-request.txt"]
     assert workflow["permissions"] == {"contents": "read", "actions": "read"}
     script = workflow["jobs"]["release-gate"]["steps"][0]["run"]
@@ -56,3 +56,17 @@ def test_secret_scan_fails_for_synthetic_secret(tmp_path):
                             capture_output=True, text=True)
     assert result.returncode == 1
     assert value not in result.stdout
+
+def test_mvp_integration_and_image_scan_gate():
+    workflow = yaml.load((ROOT / ".github/workflows/tests.yml").read_text(), Loader=yaml.BaseLoader)
+    batch = workflow["jobs"]["batch-validation"]
+    assert "github.head_ref == 'feat/mvp-completion'" in batch["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in batch["if"]
+    assert "github.base_ref == 'main'" in workflow["jobs"]["release-gate"]["if"]
+    scan = next(step for step in batch["steps"] if step.get("uses", "").startswith("aquasecurity/trivy-action@"))
+    assert len(scan["uses"].split("@")[1]) == 40
+    assert scan["with"]["exit-code"] == "1"
+    assert scan["with"]["ignore-unfixed"] == "false"
+    assert scan["with"]["image-ref"] == "mcpz-ci:local"
+    assert scan["with"]["scanners"] == "vuln,secret"
+    assert scan["with"]["vuln-type"] == "os,library"

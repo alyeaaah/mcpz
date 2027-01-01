@@ -1,4 +1,5 @@
 """Versioned SQLite security state; private, bounded metadata only."""
+import fcntl
 import hashlib
 import os
 import shutil
@@ -78,6 +79,11 @@ def _private_file(path: Path, *, exclusive: bool = False) -> None:
         os.close(fd)
 
 
+MAX_DATABASE_BYTES = 64 * 1024 * 1024
+MAX_BACKUP_BYTES = 256 * 1024 * 1024
+MAX_BACKUP_FILES = 128
+
+
 class StateStore:
     def __init__(self, path: Path):
         self.path = path.expanduser().absolute()
@@ -120,6 +126,10 @@ class StateStore:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA secure_delete=ON")
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        # Existing oversized databases cannot grow further; preserve recovery
+        # access and allow the operator to prune/compact them offline.
+        conn.execute(f"PRAGMA max_page_count={MAX_DATABASE_BYTES // page_size}")
         return conn
 
     @contextmanager
@@ -185,12 +195,38 @@ class StateStore:
         """Prove that state can be read and a write transaction can be opened."""
         with self.transaction() as conn:
             conn.execute("SELECT count(*) FROM key_metadata").fetchone()
+            pages = conn.execute("PRAGMA page_count").fetchone()[0]
+            free = conn.execute("PRAGMA freelist_count").fetchone()[0]
+            page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+            if (pages - free) * page_size >= MAX_DATABASE_BYTES * 0.9:
+                raise ValueError("State database is approaching its size limit")
         if shutil.disk_usage(self.path.parent).free < 64 * 1024 * 1024:
             raise ValueError("State volume is almost full")
 
     def backup(self, destination: Path) -> None:
         target = destination.expanduser().absolute()
         _private_directory(target.parent)
+        # Serialize cooperating CLI invocations for each private backup directory.
+        lock = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._backup_locked(target)
+        finally:
+            os.close(lock)
+
+    def _backup_locked(self, target: Path) -> None:
+        # Only private regular files count as backups; refuse a directory with
+        # unexpected metadata rather than silently following links.
+        total, count = 0, 0
+        for entry in target.parent.iterdir():
+            info = entry.lstat()
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+                count += 1
+            elif stat.S_ISLNK(info.st_mode):
+                raise ValueError("Unsafe backup directory")
+        if count >= MAX_BACKUP_FILES or total + self.path.stat().st_size > MAX_BACKUP_BYTES:
+            raise ValueError("Backup quota exceeded; export and prune old backups")
         _private_file(target, exclusive=True)
         source = None
         dest = None
@@ -198,6 +234,8 @@ class StateStore:
             source = self._connect()
             dest = sqlite3.connect(target)
             source.backup(dest)
+            if total + target.stat().st_size > MAX_BACKUP_BYTES:
+                raise ValueError("Backup quota exceeded; export and prune old backups")
             if dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("Backup integrity failed")
         except BaseException:

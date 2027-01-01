@@ -106,7 +106,7 @@ seven days and 16 KiB, redacted, and are untrusted data.
   with driver options, and volumes larger than `docker.max_backup_mb` (default
   1024) or than half the free space. A root-only archive is written to
   `/var/lib/mcpz-target/volume-backups/` and read back before removal. If the
-  backup fails, the volume stays. Archives are not pruned automatically; delete
+  backup fails, the volume stays. Archives are capped at 128 files and 2 GiB total; a bounded tar stream stops before exceeding the remaining quota. Archives are not pruned automatically; delete
   them when no longer needed.
 - `docker.cleanup`: lists exact stopped containers, untagged unused images or
   unused networks that MCPZ manages, then removes only those. Volumes are never
@@ -168,13 +168,20 @@ Use either `directory` or `repository` (see Git deployment). The target needs
 the `python3-yaml` package.
 
 `compose.validate` checks a file without deploying. `compose.deploy` parses the
-file once, validates it against a closed schema and renders a hardened JSON
-release. Docker Compose only ever reads that release, never the original file.
+file, validates it against a closed schema and renders a hardened JSON
+release. At apply the target checks the signed digest against a fresh snapshot,
+then uses exactly that verified snapshot without loading the source again.
+The full diff must fit in the approval limit (8 KiB); larger changes are refused,
+never silently clipped. Docker Compose only reads the verified rendered release.
 
 Differences from ordinary Compose files:
 
 - Images are pinned by digest from approved repositories, or built from a plain
-  relative directory under the image rules above.
+  relative directory under the image rules above. Each build uses a fresh
+  job-specific tag, refuses existing tags, and runs the fully immutable
+  image ID. Build context reads reject symlinks, hard links and concurrent
+  file changes. Release metadata binds every image ID; rollback verifies
+  them again before starting services.
 - Only named volumes declared in the file. No host paths, external volumes,
   driver options, secrets, configs, `env_file`, `extends`, `include`, anchors,
   labels, profiles or host namespaces.
@@ -182,7 +189,13 @@ Differences from ordinary Compose files:
   `127.0.0.1`. Put Nginx in front for public access.
 - `command`, `entrypoint` and health checks are lists. Only `environment` values
   may use `${NAME}`, and the name must exist in the root-only environment file.
-  Values that look like secrets must use such a reference.
+  Values that look like secrets must use a complete such reference. Credential
+  material is rejected in approval arguments or previews. Exact environment
+  bytes are hashed and captured in memory for approval verification at apply.
+  A root-only temporary env file is used for the command and removed on normal
+  exit. If environment values changed since the running release, deployment
+  and rollback are refused until an operator reconciles the baseline; this
+  avoids claiming to restore a known-good release using different secrets.
 - Every service gets dropped capabilities, no-new-privileges, process, memory
   and CPU limits, and log rotation.
 
@@ -195,7 +208,7 @@ removed.
 
 `compose.rollback` returns to the previous healthy release. `compose.down`
 removes containers and networks. Neither deletes volumes. Database changes made
-by a release are not reverted. Five releases are kept under
+by a release are not reverted. Older pre-stabilization target release records lack image IDs/environment digests and fail closed; reconcile existing synthetic fixtures manually rather than rewriting them. Five releases are kept under
 `/var/lib/mcpz-target/compose/`.
 
 ## Nginx sites (#16)

@@ -7,6 +7,7 @@ import time
 import uuid
 
 from ssh_mcp_bridge.models.operations import TARGET_OPERATIONS
+from ssh_mcp_bridge.storage.redaction import redact_data
 from ssh_mcp_bridge.models.policy import CATALOG, PolicyDenied
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import actor_reference
@@ -93,6 +94,10 @@ class ApprovalService:
         validated = self.manager.policy.authorize_plan(subject, host, operation, args)
         if subject is None:
             raise PolicyDenied("Verified identity required")
+        # Approval records must bind the exact arguments, so reject recognizable
+        # credential material rather than redact and accidentally alter semantics.
+        if redact_data(validated.model_dump()) != validated.model_dump():
+            raise PolicyDenied("Credentials are not allowed in approval arguments")
         now = int(time.time())
         impact = None
         if operation in TARGET_OPERATIONS:

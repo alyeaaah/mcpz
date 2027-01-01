@@ -4,8 +4,10 @@ The operator's file is parsed once, validated against an allowlist and
 re-rendered as JSON. Docker Compose only ever reads that rendered release, so
 unsupported or ambiguous YAML cannot reach the engine.
 """
+import copy
 import difflib
 import json
+import tempfile
 from pathlib import Path
 import re
 import subprocess
@@ -13,12 +15,12 @@ import time
 
 import ops_common
 from ops_git import export
-from ops_common import (Denied, Failed, Uncertain, atomic_write, canonical, clip_text, fields, integer, optional,
+from ops_common import (Denied, Failed, Uncertain, atomic_write, canonical, fields, integer, optional,
                         private_dir, read_json, sha256)
 from ops_docker import (CAPABILITIES, LOG_OPTIONS, MANAGED, NAME, PROJECT, PROJECT_LABEL, bounded_logs, docker,
                         image_allowed, inspect_all, port_allowed, project, projects, ask)
 from ops_docker_change import exists, mutate
-from ops_docker_run import build_image, command_valid, describe_build, memory_limit, read_environment, target_valid
+from ops_docker_run import build_image, command_valid, describe_build, memory_limit, read_environment, read_environment_bytes, target_valid
 
 SERVICE_KEYS = {"image", "build", "command", "entrypoint", "environment", "ports", "volumes", "networks", "depends_on",
                 "healthcheck", "restart", "user", "read_only", "tmpfs", "mem_limit", "cpus", "pids_limit", "cap_drop",
@@ -92,7 +94,9 @@ def environment(value, available):
             refuse("environment may only reference ${NAME}")
         if not set(references) <= set(available):
             refuse("environment references a name missing from the target environment file")
-        if not references and re.search(r"(?i)(password|passwd|secret|token|api_?key|private_?key)", key) and item:
+        sensitive = re.search(r"(?i)(password|passwd|passphrase|secret|token|api_?key|private_?key|credential|authorization|cookie|database_?url|dsn)", key)
+        credential_url = re.search(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@", item)
+        if (sensitive and item and not re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", item)) or credential_url:
             refuse("secrets must be ${NAME} references to the target environment file")
         result[key] = item
     return result
@@ -296,7 +300,7 @@ def pointer(name):
 def release_data(name, release):
     """Read one stored release and check it was not altered."""
     data = read_json(project_dir(name) / "releases" / f"{release}.json")
-    if not data or sha256(canonical(data["compose"])) != data["digest"]:
+    if not isinstance(data, dict) or set(data) != {"compose", "image_ids", "environment_digest", "revision", "created_at", "digest"} or sha256(canonical({k: v for k, v in data.items() if k != "digest"})) != data["digest"]:
         raise Denied("stored release is missing or damaged")
     return data
 
@@ -321,9 +325,7 @@ def load(name, revision):
     root = source(name, entry, revision)
     file = root / filename
     try:
-        if file.is_symlink() or file.stat().st_size > 64 * 1024:
-            refuse("file is unavailable")
-        text = file.read_text(encoding="utf-8")
+        text = ops_common.read_regular(file, 64 * 1024).decode("utf-8")
     except (OSError, UnicodeError):
         refuse("file is unavailable")
     release, builds = render(name, text, root, names_available)
@@ -347,18 +349,41 @@ def difference(old, new):
     lines = difflib.unified_diff(
         json.dumps(old, indent=1, sort_keys=True).splitlines() if old else [],
         json.dumps(new, indent=1, sort_keys=True).splitlines(), "running release", "planned release", lineterm="", n=1)
-    return clip_text("\n".join(lines), 8000)
+    full = "\n".join(lines)
+    if len(full.encode("utf-8")) > 8000:
+        raise Denied("compose diff is too large for complete approval; narrow the change")
+    return full
+
+
+def environment_snapshot(path, available):
+    if path is None:
+        return None
+    data, names = read_environment_bytes(path)
+    if names != available:
+        raise Denied("environment names changed during planning")
+    return data
+
+
+def prepare_deploy(args):
+    fields(args, project=PROJECT, revision=optional(r"[a-f0-9]{40}"))
+    release, builds, path, available, timeout = load(args["project"], args["revision"])
+    environment = environment_snapshot(path, available)
+    preview, state = plan_release(args["project"], release, builds, environment, available, timeout, args["revision"])
+    return preview, state, (release, builds, environment, timeout, args["revision"], None)
 
 
 def deploy_plan(args):
-    fields(args, project=PROJECT, revision=optional(r"[a-f0-9]{40}"))
-    release, builds, path, available, timeout = load(args["project"], args["revision"])
-    return plan_release(args["project"], release, builds, path, available, timeout, args["revision"])
+    preview, state, _ = prepare_deploy(args)
+    return preview, state
 
 
-def plan_release(name, release, builds, path, available, timeout, revision):
+def plan_release(name, release, builds, environment, available, timeout, revision):
     current, _ = pointer(name)
     running = release_data(name, current) if current else None
+    environment_digest = sha256(environment) if environment is not None else None
+    # An automatic rollback must not silently use changed environment values.
+    if running and running["environment_digest"] != environment_digest:
+        raise Denied("environment changed since the running release; reconcile manually before deploying")
     foreign = [c for c in containers(name) if (c["Config"].get("Labels") or {}).get(MANAGED) != "true"]
     if foreign:
         raise Denied("project already has containers that were not deployed by MCPZ")
@@ -371,9 +396,11 @@ def plan_release(name, release, builds, path, available, timeout, revision):
                "removed_services": removed, "environment_names": available,
                "diff": difference(running["compose"] if running else None, release),
                "health_timeout": timeout, "rollback_to": current,
+               "image_binding": "Builds use a fresh job-specific tag and run their immutable image ID.",
                "rollback": "Restores the running release if the new one is not healthy." if current else
                            "First release: containers are removed if it is not healthy. Volumes are kept."}
-    return preview, [sha256(canonical(release)), sha256(path.read_bytes()) if path else None,
+    return preview, [sha256(canonical(release)), environment_digest,
+                     running["digest"] if running else None,
                      sorted([c["Id"], c["State"]["Status"]] for c in containers(name))]
 
 
@@ -408,39 +435,86 @@ def sample(name, release):
             for key, s in services.items() if key in release["services"]}
 
 
-def deploy_apply(args, preview, job):
-    name = args["project"]
-    release, builds, path, _, timeout = load(name, args["revision"])
-    return apply_release(name, release, builds, path, timeout, args["revision"], job)
+def image_id(reference):
+    items = inspect_all("image", [reference])
+    identity = items[0].get("Id") if len(items) == 1 else None
+    if not isinstance(identity, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", identity):
+        raise Denied("image identity unavailable")
+    return identity
 
 
-def apply_release(name, release, builds, path, timeout, revision, job):
+def verify_images(release, identities):
+    services = release["services"]
+    if set(services) != set(identities) or any(
+            image_id(service["image"]) != identities[key] for key, service in services.items()):
+        raise Denied("release image identity changed or is unavailable")
+
+
+def deploy_apply(args, preview, job, prepared=None):
+    if prepared is None:
+        raise Denied("verified deployment snapshot required")
+    return apply_release(args["project"], *prepared, job)
+
+
+def apply_release(name, release, builds, environment, timeout, revision, expected_ids, job):
     current, previous = pointer(name)
+    release = copy.deepcopy(release)
+    # Existing tags are never accepted as proof of a reviewed build.
+    # A new unique tag is just a build output handle; Compose uses the engine ID.
     for key, build in builds.items():
-        if not exists("image", release["services"][key]["image"]):
-            build_image(build, release["services"][key]["image"], job)
+        service = release["services"][key]
+        tag = service["image"] + "-" + job[:16]
+        if exists("image", tag):
+            raise Denied("fresh job-specific build tag already exists")
+        identity = build_image(build, tag, job)
+        if image_id(tag) != identity:
+            raise Denied("build image identity changed")
+        service["image"] = identity
     for image in sorted({s["image"] for s in release["services"].values() if "@" in s["image"]}):
         if not exists("image", image):
+            if expected_ids is not None:
+                raise Denied("rollback image is unavailable")
             mutate("pull", "--quiet", image, reason="image pull failed; the running release was not changed", timeout=300)
-    record = {"compose": release, "digest": sha256(canonical(release)), "revision": revision, "created_at": int(time.time())}
+    identities = {key: image_id(service["image"]) for key, service in release["services"].items()}
+    if expected_ids is not None and identities != expected_ids:
+        raise Denied("rollback image identity changed")
+    record = {"compose": release, "image_ids": identities,
+              "environment_digest": sha256(environment) if environment is not None else None,
+              "revision": revision, "created_at": int(time.time())}
+    record["digest"] = sha256(canonical(record))
     private_dir(project_dir(name) / "releases")
     atomic_write(project_dir(name) / "releases" / f"{job}.json", canonical(record).encode(), 0o600)
-    healthy, states = activate(name, release, path, timeout)
-    if not healthy:
-        restore(name, current, path, timeout, states)
+    # The environment bytes from the verified plan are copied to a private,
+    # temporary file. Never re-read the live environment after approval.
+    with tempfile.TemporaryDirectory(prefix=".environment-", dir=project_dir(name)) as directory:
+        path = None
+        if environment is not None:
+            path = Path(directory) / "environment"
+            atomic_write(path, environment, 0o600)
+        verify_images(release, identities)
+        healthy, states = activate(name, release, path, timeout)
+        if not healthy:
+            restore(name, current, path, timeout, states, record["environment_digest"])
     atomic_write(project_dir(name) / "current.json", canonical({"release": job, "previous": current}).encode(), 0o600)
     prune(name, {job, current, previous})
     return {"release": job, "previous": current, "revision": revision, "services": states}
 
 
-def restore(name, current, path, timeout, states):
+def restore(name, current, path, timeout, states, environment_digest):
     """Return to the last healthy release, or to nothing for a first deployment."""
     if current is None:
         result = compose(name, project_dir(name) / "active.json", path, "down", "--remove-orphans", timeout=180)
         if result.code != 0:
             raise Uncertain("first release is unhealthy and could not be removed", services=states)
         raise Failed("release was not healthy and was removed; volumes were kept", services=states)
-    healthy, restored = activate(name, release_data(name, current)["compose"], path, timeout)
+    try:
+        previous = release_data(name, current)
+        if previous["environment_digest"] != environment_digest:
+            raise Denied("rollback environment changed")
+        verify_images(previous["compose"], previous["image_ids"])
+    except Denied:
+        raise Uncertain("release unhealthy; rollback image or environment is unavailable", services=states) from None
+    healthy, restored = activate(name, previous["compose"], path, timeout)
     if not healthy:
         raise Uncertain("release was not healthy and the rollback is not healthy either", services=states, restored=restored)
     raise Failed("release was not healthy; the previous release is running again", services=states,
@@ -454,29 +528,32 @@ def prune(name, keep):
             file.unlink(missing_ok=True)
 
 
-def rollback_plan(args):
+def prepare_rollback(args):
     fields(args, project=PROJECT)
-    _, _, timeout = configured(args["project"])
-    current, previous = pointer(args["project"])
+    entry, _, timeout = configured(args["project"])
+    _, previous = pointer(args["project"])
     if previous is None:
         raise Denied("there is no earlier healthy release")
     target = release_data(args["project"], previous)
-    path, available = project_environment(configured(args["project"])[0])
-    wanted = re.findall(r"(?<!\$)\$\{([A-Za-z0-9_]+)\}", canonical(target["compose"]))
-    if not set(wanted) <= set(available):
-        raise Denied("the earlier release needs a name missing from the target environment file")
-    if any(not exists("image", s["image"]) for s in target["compose"]["services"].values()):
-        raise Denied("images of the earlier release are no longer on the target")
-    preview, state = plan_release(args["project"], target["compose"], {}, path, available, timeout, target["revision"])
-    return {**preview, "release": previous}, state
+    path, available = project_environment(entry)
+    environment = environment_snapshot(path, available)
+    if target["environment_digest"] != (sha256(environment) if environment is not None else None):
+        raise Denied("the earlier release needs a different environment; reconcile manually")
+    verify_images(target["compose"], target["image_ids"])
+    preview, state = plan_release(args["project"], target["compose"], {}, environment, available, timeout, target["revision"])
+    return {**preview, "release": previous}, [*state, target["digest"]], (
+        target["compose"], {}, environment, timeout, target["revision"], target["image_ids"])
 
 
-def rollback_apply(args, preview, job):
-    name = args["project"]
-    entry, _, timeout = configured(name)
-    path, _ = project_environment(entry)
-    target = release_data(name, preview["release"])
-    return apply_release(name, target["compose"], {}, path, timeout, target["revision"], job)
+def rollback_plan(args):
+    preview, state, _ = prepare_rollback(args)
+    return preview, state
+
+
+def rollback_apply(args, preview, job, prepared=None):
+    if prepared is None:
+        raise Denied("verified rollback snapshot required")
+    return apply_release(args["project"], *prepared, job)
 
 
 def down_plan(args):
