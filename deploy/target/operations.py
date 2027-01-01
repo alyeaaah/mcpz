@@ -19,8 +19,10 @@ import ops_docker_run  # noqa: E402
 import ops_docker_setup  # noqa: E402
 import ops_nginx  # noqa: E402
 import ops_system  # noqa: E402
+import ops_tls  # noqa: E402
 
-MODULES = (ops_system, ops_docker_setup, ops_docker, ops_docker_change, ops_docker_run, ops_compose, ops_nginx)
+MODULES = (ops_system, ops_docker_setup, ops_docker, ops_docker_change, ops_docker_run, ops_compose, ops_nginx,
+           ops_tls)
 READS = {name: handler for module in MODULES for name, handler in module.READS.items()}
 # name -> (plan(args) -> (preview, state), apply(args, preview, job) -> result)
 WRITES = {name: pair for module in MODULES for name, pair in module.WRITES.items()}

@@ -187,6 +187,13 @@ class NginxSiteArgs(Args):
         return self
 
 
+class CertificateArgs(Args):
+    """renew is accepted only within 30 days of expiry."""
+
+    action: Literal["issue", "renew"]
+    domain: Domain
+
+
 @dataclass(frozen=True)
 class TargetOperation:
     risk: Literal["read", "write", "high"]
@@ -242,6 +249,9 @@ TARGET_OPERATIONS: dict[str, TargetOperation] = {
     "nginx.sites": TargetOperation("read", NoArgs, "List Nginx sites managed by MCPZ and the overall configuration state."),
     "nginx.site": TargetOperation(
         "high", NginxSiteArgs, "Plan one reverse-proxy site change with its full diff and automatic restore.", 200),
+    "tls.certificates": TargetOperation("read", NoArgs, "List certificate names, issuer and expiry; never key material."),
+    "tls.certificate": TargetOperation(
+        "high", CertificateArgs, "Plan issuing or renewing one certificate for an enabled managed site.", 420),
 }
 
 

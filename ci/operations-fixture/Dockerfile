@@ -2,7 +2,7 @@
 # reviewed SSH fixture; all packages it installs at run time are synthetic.
 FROM mcpz-ci-fixture:local
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      nginx git gnupg python3-yaml apt-utils dpkg-dev curl && rm -rf /var/lib/apt/lists/*
+      nginx git gnupg python3-yaml apt-utils dpkg-dev curl certbot pebble && rm -rf /var/lib/apt/lists/*
 COPY ci/operations-fixture/build-repo.sh /tmp/build-repo.sh
 RUN bash /tmp/build-repo.sh && rm /tmp/build-repo.sh
 COPY deploy/target/ /usr/local/libexec/mcpz-src/

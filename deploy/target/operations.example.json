@@ -6,6 +6,10 @@
     "domains": ["app.example.com", "*.apps.example.com"],
     "upstreams": ["127.0.0.1:8000-8999"]
   },
+  "tls": {
+    "ca": "staging",
+    "public_addresses": ["192.0.2.10"]
+  },
   "docker_engine": {
     "versions": {
       "containerd.io": "REVIEWED-VERSION",

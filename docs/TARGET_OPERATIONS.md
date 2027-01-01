@@ -220,3 +220,38 @@ set, it must then answer below 400. Any failure restores the previous state and
 reports `failed`; if the restore cannot be confirmed, the job is
 `outcome_unknown`. Without `health_path`, success says nothing about the
 application behind the proxy.
+
+## TLS certificates (#19)
+
+`tls.certificates` lists name, domains, issuer, validity and SHA-256 for
+approved domains. Nothing in MCPZ reads or returns a private key.
+
+One-time operator steps on the target, which MCPZ will not do for you:
+
+1. Plan an approved install of `certbot` (add it to `packages`).
+2. Set the `tls` policy: `ca` is `staging` or `production`, and
+   `public_addresses` lists this server's own addresses.
+3. Read the CA's terms and register exactly one account for that CA with
+   `sudo certbot register --server https://acme-staging-v02.api.letsencrypt.org/directory`.
+   For production use `https://acme-v02.api.letsencrypt.org/directory`.
+4. Point the domain at the server and allow inbound TCP 80 and 443.
+
+Then put a site with `tls: false`, plan `tls.certificate` with `issue`, and put
+the site again with `tls: true`. Start with `staging`; its certificates are
+stored separately as `staging-<domain>` and browsers reject them by design.
+
+A plan is denied unless the domain is approved, resolves only to approved
+addresses and has an enabled managed site. Before contacting the CA, the apply
+checks that the challenge path is served locally. It cannot check reachability
+from the Internet, so a blocked port 80 appears as a failed challenge. A failed
+challenge leaves Nginx and the current certificate unchanged. After a renewal
+the new certificate must actually be served, otherwise the previous one is
+restored.
+
+Approving a certificate also covers automatic renewal by Ubuntu's
+`certbot.timer`, which reloads Nginx after `nginx -t`. The plan says so. Mask
+the timer if each renewal needs its own approval; manual `renew` is accepted
+from 30 days before expiry. Production CAs limit failed attempts per hour.
+
+Proxy access and error logs are available through the existing bounded
+`logs.read` operation when its policy allows those files.
