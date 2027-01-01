@@ -15,6 +15,7 @@ from read_files import _open_dir, _write_roots
 
 STATE = Path("/var/lib/mcpz-target")
 MAX_INPUT = 16 * 1024
+MAX_HEADER = 8 * 1024
 MAX_FILE = 100 * 1024 * 1024
 MAX_TOTAL_STAGE = 200 * 1024 * 1024
 MAX_TOTAL_BACKUPS = 1024 * 1024 * 1024
@@ -274,8 +275,9 @@ def apply(request):
 
 def main():
     try:
-        header = sys.stdin.buffer.readline(513)
-        if len(header) > 512 or not header.endswith(b"\n"):
+        # A 1024-character path can expand to six ASCII bytes per character.
+        header = sys.stdin.buffer.readline(MAX_HEADER + 1)
+        if len(header) > MAX_HEADER or not header.endswith(b"\n"):
             raise ValueError("request too large")
         request = json.loads(header)
         if not isinstance(request, dict):

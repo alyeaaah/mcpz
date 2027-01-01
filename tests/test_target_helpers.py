@@ -323,3 +323,26 @@ def test_signed_key_update_binds_public_material_and_preserves_old(tmp_path, mon
         helper.signed_message("fixture", baseline, job, expiry, "key-revoke", [old, new])).hex()]
     assert helper.main(["key-revoke"]) == 0
     assert old not in auth.read_text() and new in auth.read_text()
+
+
+def test_apply_file_request_is_accepted_by_write_helper_framing(monkeypatch):
+    """The privileged wrapper and write helper must agree on newline framing."""
+    import base64
+    import json
+    from types import SimpleNamespace
+
+    privileged, writer = load("privileged"), load("write_files")
+    sent = []
+    monkeypatch.setattr(privileged.subprocess, "run", lambda argv, **kw: (
+        sent.append(kw["input"]) or SimpleNamespace(stdout=b"{}", returncode=0)))
+    monkeypatch.setattr(privileged.sys, "stdout", SimpleNamespace(buffer=io.BytesIO()))
+    path = "/srv/" + "é" * 600
+    field = base64.urlsafe_b64encode(path.encode()).decode().rstrip("=")
+    assert privileged.apply_file([field, "b" * 64], "a" * 32, "c" * 64) == 0
+    seen = []
+    monkeypatch.setattr(writer, "apply", lambda request: seen.append(request) or {"ok": True})
+    monkeypatch.setattr(writer.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(sent[0])))
+    monkeypatch.setattr(writer.sys, "stdout", io.StringIO())
+    assert writer.main() == 0
+    assert seen == [{"path": path, "stage_id": "a" * 32, "sha256": "b" * 64, "expected": "c" * 64}]
+    assert json.loads(sent[0])["operation"] == "apply"

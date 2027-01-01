@@ -209,7 +209,7 @@ def apply_file(fields, job, expected):
         padding = "=" * (-len(fields[0]) % 4)
         path = base64.urlsafe_b64decode(fields[0] + padding).decode("utf-8")
         request = json.dumps({"operation": "apply", "path": path, "stage_id": job,
-                              "sha256": fields[1], "expected": expected}, separators=(",", ":")).encode()
+                              "sha256": fields[1], "expected": expected}, separators=(",", ":")).encode() + b"\n"
     except (ValueError, UnicodeError):
         return 64
     result = subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/mcpz/write_files.py"],
