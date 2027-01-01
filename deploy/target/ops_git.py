@@ -9,6 +9,8 @@ import pwd
 import re
 import shutil
 import subprocess
+import tarfile
+import tempfile
 
 from ops_common import (Denied, Failed, Uncertain, atomic_write, clip_text, fields, policy, run, trusted)
 
@@ -22,6 +24,7 @@ REVISION = r"[a-f0-9]{40}"
 URL = (r"(ssh://[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{2,5})?/[A-Za-z0-9._~/-]{1,200}"
        r"|[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[A-Za-z0-9_~][A-Za-z0-9._~/-]{0,200})")
 MIN_FREE = 1024 ** 3
+MAX_FILES, MAX_BYTES, KEEP_EXPORTS = 10000, 200 * 1024 * 1024, 5
 
 
 def configured(name):
@@ -312,6 +315,56 @@ def require_fetched(name, entry, revision, branch=None):
     if resolve(name, revision) != revision or not any(
             resolve(name, remote_ref(b)) and ancestor(name, revision, remote_ref(b)) for b in branches):
         raise Denied("the revision is not on an approved fetched branch; fetch it first")
+
+
+def export(name, revision, destination):
+    """Copy one fetched revision into a root-only directory, ignoring the checkout's files."""
+    if not isinstance(name, str) or not re.fullmatch(REPOSITORY, name) or not re.fullmatch(REVISION, revision):
+        raise Denied("invalid operations policy")
+    entry = configured(name)
+    if not os.path.lexists(tree(name)):
+        raise Denied("fetch the repository first")
+    verify(name, entry)
+    require_fetched(name, entry, revision)
+    target = destination / revision
+    if target.exists():
+        os.utime(target)
+        return target
+    total, count = 0, 0
+    for item in ask(name, "ls-tree", "-r", "-l", "-z", "--full-tree", revision, cap=4 * 1024 * 1024).split("\0"):
+        if item:
+            mode, _, _, size = item.split("\t", 1)[0].split()
+            if mode not in {"100644", "100755"}:
+                raise Denied("the revision contains symbolic links or submodules")
+            total, count = total + int(size), count + 1
+    if count > MAX_FILES or total > MAX_BYTES:
+        raise Denied("the revision is too large to deploy")
+    staging = Path(tempfile.mkdtemp(prefix=".export-", dir=destination))
+    try:
+        with tempfile.TemporaryFile() as archive:
+            if git(name, "archive", "--format=tar", revision, timeout=120, sink=archive).code != 0:
+                raise Denied("the revision cannot be exported")
+            archive.seek(0)
+            with tarfile.open(fileobj=archive, mode="r:") as bundle:
+                for member in bundle:
+                    path = staging / member.name
+                    if not (member.isreg() or member.isdir()) or not path.resolve().is_relative_to(staging.resolve()):
+                        raise Denied("the revision contains unsafe paths")
+                    if member.isdir():
+                        path.mkdir(mode=0o755, parents=True, exist_ok=True)
+                        continue
+                    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+                    with open(path, "xb") as handle:
+                        shutil.copyfileobj(bundle.extractfile(member), handle)
+                    path.chmod(0o755 if member.mode & 0o100 else 0o644)
+        os.replace(staging, target)
+    except tarfile.TarError:
+        raise Denied("the revision cannot be exported") from None
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    for stale in sorted(destination.glob("[a-f0-9]*"), key=lambda p: p.stat().st_mtime)[:-KEEP_EXPORTS]:
+        shutil.rmtree(stale, ignore_errors=True)
+    return target
 
 
 READS = {"git.status": status}

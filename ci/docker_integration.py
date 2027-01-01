@@ -258,7 +258,64 @@ def check_compose():
     print("compose: deploy, upgrade, unhealthy auto-rollback, explicit rollback and volume-safe down passed")
 
 
-SUITES = [check_reads, check_resources, check_containers, check_compose]
+def check_git_deploy():
+    """#24: fetched revision to running release, then an unhealthy revision rolls back."""
+    from types import SimpleNamespace
+    git, name = operations.ops_git, PREFIX + "git"
+    upstream, git.BASE, git.PROTOCOL, git.URL = common.STATE / "upstream", common.STATE / "git", "file", "file:///.*"
+    git.GIT, git.KEYGEN = shutil.which("git"), shutil.which("ssh-keygen")
+    git.account = lambda: SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid())
+
+    def run_as_self(argv, user=None, **options):
+        result = common.run(argv, **options)
+        if sys.platform == "darwin" and "init" in argv:  # Keys Git adds only on macOS developer machines.
+            for key in ("core.ignorecase", "core.precomposeunicode"):
+                subprocess.run([git.GIT, "config", "--file", argv[-1] + "/.git/config", "--unset", key])
+        return result
+    git.run = run_as_self
+    upstream.mkdir()
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", **{f"GIT_{role}_{key}": "t" for role in ("AUTHOR", "COMMITTER")
+                                                           for key in ("NAME", "EMAIL")}}
+
+    def upstream_git(*argv):
+        return subprocess.run(["git", "-C", str(upstream), *argv], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+    def commit(version, healthy=True):
+        (upstream / "index.html").write_text(version)
+        (upstream / "Dockerfile").write_text(f"FROM {BASE}\nCOPY index.html /site/index.html\nWORKDIR /site\n")
+        probe = f"import urllib.request as u; assert u.urlopen('http://127.0.0.1:8000').read() == b'{version if healthy else 'never'}'"
+        (upstream / "compose.yaml").write_text(json.dumps({"services": {"web": {
+            "build": ".", "command": ["python", "-c", SERVER], "ports": ["28082:8000"],
+            "healthcheck": {"test": ["CMD", "python", "-c", probe], "interval": "1s", "retries": 3}}}}))
+        upstream_git("add", "-A")
+        upstream_git("commit", "-qm", version)
+        apply("git.fetch", repository="app", branch="main")
+        return upstream_git("rev-parse", "HEAD")
+
+    def served():
+        with urllib.request.urlopen("http://127.0.0.1:28082/", timeout=5) as response:
+            return response.read().decode()
+    upstream_git("init", "-q", "-b", "main")
+    set_policy(projects={name: {"repository": "app", "health_timeout": 20}}, repositories={"app": {
+        "url": f"file://{upstream}", "branches": ["main"], "known_hosts": ["x ssh-ed25519 AAAA"]}})
+    try:
+        apply("git.deploy_key", repository="app", action="create")
+        good = commit("git one")
+        plan_denied("compose.deploy", project=name, revision=None)
+        plan_denied("compose.deploy", project=name, revision="0" * 40)
+        preview, _ = apply("compose.deploy", project=name, revision=good)
+        assert preview["revision"] == good and served() == "git one"
+        bad = commit("git two", healthy=False)
+        apply("compose.deploy", expect=70, project=name, revision=bad)
+        assert served() == "git one" and read("compose.status", project=name)["revision"] == good
+    finally:
+        cli("compose", "--project-name", name, "down", "--volumes", ok=False)
+        for image in cli("image", "ls", "-q", "--filter", f"reference=mcpz.local/{name}/*").split():
+            cli("image", "rm", "-f", image, ok=False)
+    print("git to compose: pinned revision deployed and unhealthy revision rolled back")
+
+
+SUITES = [check_reads, check_resources, check_containers, check_compose, check_git_deploy]
 
 
 def cleanup():

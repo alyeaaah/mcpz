@@ -121,3 +121,22 @@ def test_policy_urls_are_ssh_only(monkeypatch, tmp_path, url):
 def test_branch_names_cannot_carry_syntax(target, branch):
     with pytest.raises(target.common.Denied):
         target.ops.build_plan("git.fetch", {"repository": "app", "branch": branch})
+
+
+def test_export_is_exact_root_only_copy_of_fetched_revision(target):
+    first = cloned(target)
+    second = target.commit("b.txt", "2")
+    store = target.common.private_dir(target.common.STATE / "sources")
+    with pytest.raises(target.common.Denied, match="not on an approved"):
+        target.git.export("app", second, store)
+    apply(target, "git.fetch", repository="app", branch="main")
+    (target.git.tree("app") / "a.txt").write_text("operator edit")
+    exported = target.git.export("app", second, store)
+    assert sorted(p.name for p in exported.iterdir()) == ["a.txt", "b.txt"] and (exported / "a.txt").read_text() == "1"
+    assert target.git.export("app", first, store) != exported
+    (target.root / "upstream" / "link").symlink_to("/etc/passwd")
+    linked = target.commit("c.txt", "3")
+    apply(target, "git.fetch", repository="app", branch="main")
+    with pytest.raises(target.common.Denied, match="symbolic links"):
+        target.git.export("app", linked, store)
+    assert [p for p in store.iterdir() if p.name.startswith(".")] == []

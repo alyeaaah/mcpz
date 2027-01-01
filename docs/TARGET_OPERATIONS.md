@@ -287,3 +287,32 @@ pointers. The private key stays under `/var/lib/mcpz-git/<name>/`, readable only
 by that account. Rotation replaces the key immediately: fetches fail until the
 new public key is registered, and you should then remove the old one. To undo an
 advance, deploy an earlier revision; the checkout itself only moves forward.
+
+## Git to Compose, and GitHub setup (#24)
+
+Give a project `repository` instead of `directory`:
+
+```json
+"projects": {"app": {"repository": "app", "environment_file": "/etc/mcpz/env/app.env"}}
+```
+
+Then `git.fetch`, `compose.validate` and `compose.deploy` with the exact commit.
+`git.advance` is not needed: the release is built from a root-only copy of that
+commit, so edits in the checkout cannot reach it. The plan shows the revision,
+images, build inputs, environment names, health timeout and the rollback
+release. Commits containing symbolic links or submodules, or over 200 MiB or
+10,000 files, are refused. Secrets stay in the environment file on the target;
+the repository only holds `${NAME}` references.
+
+Generate the GitHub steps offline, from public values only:
+
+```bash
+python -m ssh_mcp_bridge.github_setup --repository example/app --project app --host vps.example.com --host-key "ssh-ed25519 AAAA..." --deploy-key "ssh-ed25519 AAAA..." --output ./github-setup
+```
+
+It writes instructions and a manual workflow
+([example](../deploy/github/GITHUB_SETUP.md)). Nothing is sent to GitHub: MCPZ has
+no GitHub credential or integration, and each GitHub change is made by you. The
+workflow validates the Compose file and compares the deployed revision through a
+key limited to `ci_status.py`. It cannot deploy, because that would bypass
+approval.

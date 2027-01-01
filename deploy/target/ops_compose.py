@@ -12,6 +12,7 @@ import subprocess
 import time
 
 import ops_common
+from ops_git import export
 from ops_common import (Denied, Failed, Uncertain, atomic_write, canonical, clip_text, fields, integer, optional,
                         private_dir, read_json, sha256)
 from ops_docker import (CAPABILITIES, LOG_OPTIONS, MANAGED, NAME, PROJECT, PROJECT_LABEL, bounded_logs, docker,
@@ -303,7 +304,9 @@ def release_data(name, release):
 def source(name, entry, revision):
     """Directory that holds the reviewed file and build contexts."""
     if "repository" in entry:
-        raise Denied("repository deployment is not available")
+        if revision is None:
+            raise Denied("choose the exact fetched revision to deploy")
+        return export(entry["repository"], revision, private_dir(ops_common.STATE / "sources" / name))
     if revision is not None:
         raise Denied("this project is not deployed from a repository")
     root = Path(entry["directory"])
