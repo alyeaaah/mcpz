@@ -852,3 +852,45 @@ def test_actual_policy_filters_remote_tools_and_denies_legacy_routes(remote_oidc
         time.sleep(0.01)
     service.jobs.stop()
     assert calls == [("one", "/bin/true"), ("one", "/usr/bin/uptime")]
+
+
+def test_operator_approval_uses_separate_audience_csrf_and_origin(remote_oidc, tmp_path):
+    from ssh_mcp_bridge.core.session_manager import SshSessionManager
+    from ssh_mcp_bridge.models.policy import Grant
+    from ssh_mcp_bridge.models.config import SecurityConfig
+    from ssh_mcp_bridge.services.mcp_service import McpService
+    from ssh_mcp_bridge.storage.state import StateStore
+
+    server, key, claims = remote_oidc
+    host = HostConfig(name="one", host="fixture.invalid", username="fixture",
+                      private_key_path="/private/one", host_key_fingerprint="SHA256:"+"A"*43)
+    manager = SshSessionManager(Config(hosts=[host], grants=[
+        Grant("oidc:operator-a", "one", "operator", ("service.restart",)),
+        Grant("oidc:human", "one", "approver", ("service.restart",)),
+    ], security=SecurityConfig(approval_audience="operator-api", approval_origin="https://trusted.example")))
+    service = McpService(manager, StateStore(tmp_path / "state" / "state.db"))
+    model = jwt.encode(claims, key, algorithm="RS256")
+    operator_claims = {**claims, "sub": "human", "aud": "operator-api", "scope": "mcpz:approve"}
+    operator = jwt.encode(operator_claims, key, algorithm="RS256")
+    dual = jwt.encode({**operator_claims, "aud": ["operator-api", "mcpz-api"]}, key, algorithm="RS256")
+    app = create_http_server(service, server)
+    with TestClient(app, base_url="https://mcp.example.com", client=("192.0.2.1", 1234)) as client:
+        req = {"host": "one", "operation": "service.restart", "service": "mcpz"}
+        assert client.post("/api/v1/plans", headers=mcp_headers(model), json={**req, "confirmed": True}).status_code == 422
+        preview = client.post("/api/v1/plans", headers=mcp_headers(model), json=req)
+        assert preview.status_code == 200
+        path = "/operator/plans/" + preview.json()["plan"]["id"]
+        assert client.get(path, headers=mcp_headers(model)).status_code == 401
+        assert client.get(path, headers=mcp_headers(dual)).status_code == 401
+        assert client.get("/api/v1/hosts", headers=mcp_headers(operator)).status_code == 401
+        inspection = client.get(path, headers=mcp_headers(operator))
+        assert inspection.status_code == 200 and inspection.headers["cache-control"] == "no-store"
+        data = inspection.json()
+        body = {"digest": data["digest"], "decision": "reject"}
+        assert client.post(path+"/decision", headers=mcp_headers(operator), json=body).status_code == 403
+        headers = mcp_headers(operator, Origin="https://trusted.example", **{"X-CSRF-Token": data["csrf_token"]})
+        # Even authenticated, valid CSRF token cannot enable an unavailable mutation.
+        assert client.post(path+"/decision", headers=headers, json={**body, "decision": "approve"}).status_code == 403
+        assert client.post(path+"/decision", headers=headers, json=body).json()["state"] == "rejected"
+        assert client.post(path+"/decision", headers=headers, json=body).status_code == 403
+    service.jobs.stop()

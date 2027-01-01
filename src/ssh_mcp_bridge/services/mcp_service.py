@@ -8,6 +8,7 @@ from typing import Dict, List
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
 from ssh_mcp_bridge.models.policy import PolicyDenied
 from ssh_mcp_bridge.services.jobs import JobRunner
+from ssh_mcp_bridge.services.approvals import ApprovalService
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.state import StateStore
 
@@ -53,10 +54,11 @@ class McpService:
         self.session_manager = session_manager
         self.state = state
         self.jobs = JobRunner(session_manager, state)
+        self.approvals = ApprovalService(session_manager, state, self.jobs)
 
     def visible_tools(self, subject: str | None) -> set[str]:
         tools = self.session_manager.policy.visible_tools(subject)
-        if "host_health" in tools:
+        if "host_health" in tools or "plan_operation" in tools:
             tools.update({"job_status", "cancel_job"})
         return tools
 
@@ -67,6 +69,10 @@ class McpService:
     @audited
     def host_health(self, host: str, check: str = "ssh", idempotency_key: str | None = None) -> dict:
         return self.jobs.submit(host, "host.health", {"check": check}, idempotency_key)
+
+    @audited
+    def plan_operation(self, host: str, operation: str, service: str) -> dict:
+        return self.approvals.preview(host, operation, {"service": service})
 
     def job_status(self, job_id: str) -> dict:
         return self.jobs.status(job_id)

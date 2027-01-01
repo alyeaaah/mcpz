@@ -66,6 +66,9 @@ class GrantDiscovery(Middleware):
         elif name == "host_health":
             valid = (set(args) <= {"host", "check", "idempotency_key"} and isinstance(args.get("host"), str)
                      and args.get("check", "ssh") in ("ssh", "uptime"))
+        elif name == "plan_operation":
+            valid = (set(args) == {"host", "operation", "service_name"} and isinstance(args.get("host"), str)
+                     and args.get("operation") == "service.restart" and args.get("service_name") == "mcpz")
         elif name in {"job_status", "cancel_job"}:
             valid = set(args) == {"job_id"} and isinstance(args.get("job_id"), str)
         else:
@@ -128,6 +131,12 @@ def create_mcp_server(
     def host_health(host: str, check: Literal["ssh", "uptime"] = "ssh", idempotency_key: str | None = None) -> dict:
         """Queue an authorized fixed read-only check; poll job_status with the returned id."""
         return service.host_health(host, check, idempotency_key)
+
+    @mcp.tool()
+    @visible_errors
+    def plan_operation(host: str, operation: Literal["service.restart"], service_name: Literal["mcpz"]) -> dict:
+        """Create an immutable preview; never grants approval or executes."""
+        return service.plan_operation(host, operation, service_name)
 
     @mcp.tool()
     @visible_errors

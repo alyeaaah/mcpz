@@ -148,11 +148,16 @@ class SecurityConfig:
     allowed_local_paths: List[str] = field(default_factory=lambda: ["/tmp"])
     allowed_remote_write_paths: List[str] = field(default_factory=lambda: ["~", "/tmp"])
     max_file_transfer_mb: int = 100
+    writes_enabled: bool = False
+    approval_audience: str | None = None
+    approval_origin: str | None = None
     state_path: str = field(default_factory=lambda: os.getenv("MCPZ_STATE_PATH", "~/.local/share/mcpz/state.db"))
 
     def __post_init__(self):
         """Expand local allowlist paths."""
         self.allowed_local_paths = [os.path.expanduser(path) for path in self.allowed_local_paths]
+        if type(self.writes_enabled) is not bool:
+            raise ValueError("writes_enabled must be boolean")
         if self.max_file_transfer_mb < 1:
             raise ValueError("max_file_transfer_mb must be greater than 0")
 

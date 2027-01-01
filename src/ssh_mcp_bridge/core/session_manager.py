@@ -82,6 +82,14 @@ class SshSessionManager:
         return {"host": host, "check": validated.check, "healthy": result.exit_status == 0,
                 "exit_code": result.exit_status, "truncated": getattr(result, "truncated", False)}
 
+    def preview_write_precondition(self, host: str, operation: str, args: dict):
+        # #12 supplies an independently constrained typed target adapter.
+        return None
+
+    def execute_approved_operation(self, host: str, operation: str, args: dict, *,
+                                   preconditions: dict, cancel=None):
+        raise PolicyDenied("No approved write adapter is enabled")
+
     def execute_command(self, *args, **kwargs):
         raise PolicyDenied("Raw commands are disabled")
 
