@@ -44,6 +44,31 @@ class ServicesChangeArgs(Args):
     action: Literal["start", "stop", "restart", "reload"]
 
 
+Kind = Literal["container", "image", "network", "volume"]
+Resource = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$")]
+
+
+class DockerListArgs(Args):
+    kind: Kind
+    offset: int = Field(default=0, ge=0, le=10000)
+    limit: int = Field(default=50, ge=1, le=50)
+
+
+class DockerInspectArgs(Args):
+    kind: Kind
+    name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]{0,511}$")
+
+
+class DockerStatsArgs(Args):
+    containers: list[Resource] = Field(min_length=1, max_length=10)
+
+
+class DockerLogsArgs(Args):
+    container: Resource
+    lines: int = Field(default=100, ge=1, le=200)
+    since_minutes: int = Field(default=60, ge=1, le=10080)
+
+
 @dataclass(frozen=True)
 class TargetOperation:
     risk: Literal["read", "write", "high"]
@@ -69,6 +94,12 @@ TARGET_OPERATIONS: dict[str, TargetOperation] = {
         "high", ServicesChangeArgs, "Plan start, stop, restart or reload of one approved service.", 120),
     "docker.install": TargetOperation(
         "high", NoArgs, "Plan Docker Engine and Compose installation at the versions reviewed in the target policy.", 900),
+    "docker.list": TargetOperation(
+        "read", DockerListArgs, "List containers, images, networks or volumes in the target's approved scope."),
+    "docker.inspect": TargetOperation(
+        "read", DockerInspectArgs, "Inspect safe fields of one in-scope Docker resource; environment values are never returned."),
+    "docker.stats": TargetOperation("read", DockerStatsArgs, "Sample resource usage of in-scope containers once."),
+    "docker.logs": TargetOperation("read", DockerLogsArgs, "Read bounded recent logs of one in-scope container."),
 }
 
 

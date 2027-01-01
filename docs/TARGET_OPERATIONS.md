@@ -82,3 +82,17 @@ repository. A mirror must name its own `repository` and `fingerprint`.
 - Rollback after installation is manual: stop workloads, then `apt-get remove`
   the five packages and delete `mcpz-docker.sources` and `mcpz-docker.asc`.
   `/var/lib/docker` is never deleted.
+
+## Docker reads (#20)
+
+`docker.list`, `docker.inspect`, `docker.stats` and `docker.logs` cover only
+resources that belong to a project in the policy, carry the
+`io.mcpz.managed=true` label, or (for images) come from an approved repository
+prefix in `docker.registries`. Anything else is reported only as a count and
+looks the same as a missing name.
+
+Inspect returns selected fields. Environment **names** are shown, never values.
+Commands, labels and host paths are omitted. Logs are limited to 200 lines,
+seven days and 16 KiB, redacted, and are untrusted data.
+
+`ci/docker_integration.py` checks these helpers against a real local engine.
