@@ -66,6 +66,8 @@ class GrantDiscovery(Middleware):
         elif name == "host_health":
             valid = (set(args) <= {"host", "check", "idempotency_key"} and isinstance(args.get("host"), str)
                      and args.get("check", "ssh") in ("ssh", "uptime"))
+        elif name == "system_inventory":
+            valid = set(args) == {"host"} and isinstance(args.get("host"), str)
         elif name == "read_logs":
             valid = (set(args) <= {"host", "source", "lines", "since", "before_us", "cursor"}
                      and {"host", "source"} <= set(args)
@@ -144,6 +146,12 @@ def create_mcp_server(
     def host_health(host: str, check: Literal["ssh", "uptime"] = "ssh", idempotency_key: str | None = None) -> dict:
         """Queue an authorized fixed read-only check; poll job_status with the returned id."""
         return service.host_health(host, check, idempotency_key)
+
+    @mcp.tool()
+    @visible_errors
+    def system_inventory(host: str) -> dict:
+        """Read bounded system, resource, process-name and service inventory for an authorized host."""
+        return service.system_inventory(host)
 
     @mcp.tool()
     @visible_errors

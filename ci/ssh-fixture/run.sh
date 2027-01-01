@@ -41,6 +41,10 @@ docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$work,dst=/keys,readonly" \
   --mount "type=bind,src=$PWD/ci/ssh-fixture/log_smoke.py,dst=/tmp/log_smoke.py,readonly" \
   --entrypoint python mcpz-ci:local /tmp/log_smoke.py
+docker run --rm --network "$network" --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$work,dst=/keys,readonly" \
+  --mount "type=bind,src=$PWD/ci/ssh-fixture/inventory_smoke.py,dst=/tmp/inventory_smoke.py,readonly" \
+  --entrypoint python mcpz-ci:local /tmp/inventory_smoke.py
 # Verify sudo itself is narrow even without relying on the forced SSH dispatcher.
 test "$(docker exec "$server" id -Gn mcpz-agent)" = mcpz-agent
 if docker exec "$server" runuser -u mcpz-agent -- sudo -n /bin/true; then

@@ -18,10 +18,18 @@ def host(**changes):
 
 
 def test_alias_discovery_and_unknown_alias(monkeypatch):
+    from ssh_mcp_bridge.models.policy import Grant
     manager = SshSessionManager(Config(hosts=[host(description="hidden"),
         host(name="two", private_key_path="/private/two"),
-        host(name="three", private_key_path="/private/three")]))
-    assert manager.list_hosts() == [{"name": "one"}, {"name": "two"}, {"name": "three"}]
+        host(name="three", private_key_path="/private/three")], grants=[
+            Grant("local-stdio", name, "viewer", ("host.health",))
+            for name in ("one", "two", "three")]))
+    from ssh_mcp_bridge.storage.identity import current_subject
+    token = current_subject.set("local-stdio")
+    try:
+        assert manager.list_hosts() == [{"name": "one"}, {"name": "two"}, {"name": "three"}]
+    finally:
+        current_subject.reset(token)
     monkeypatch.setattr(SshSession, "connect", lambda self: pytest.fail("Unexpected SSH"))
     with pytest.raises(ValueError, match="Raw commands are disabled"):
         manager.execute_command("fixture.invalid", "test")

@@ -13,6 +13,7 @@ RUN useradd --create-home --shell /bin/sh mcpz-agent && passwd -d mcpz-agent && 
 COPY deploy/target/dispatch.py /usr/local/libexec/mcpz/dispatch
 COPY deploy/target/privileged.py /usr/local/libexec/mcpz/privileged
 COPY deploy/target/read_logs.py /usr/local/libexec/mcpz/read_logs.py
+COPY deploy/target/system_inventory.py /usr/local/libexec/mcpz/system_inventory.py
 COPY deploy/target/mcpz-agent.sudoers /etc/sudoers.d/mcpz-agent
 COPY deploy/target/mcpz-agent.sshd /tmp/mcpz-agent-match
 COPY ci/ssh-fixture/systemctl-fixture /usr/bin/systemctl

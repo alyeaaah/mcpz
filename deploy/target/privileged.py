@@ -165,6 +165,17 @@ def read_logs():
     return result.returncode
 
 
+def read_inventory():
+    """Run the root-owned, fixed-command inventory collector."""
+    result = subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/mcpz/system_inventory.py"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=15, env=ENV)
+    if len(result.stdout) > 24 * 1024:
+        return 65
+    sys.stdout.buffer.write(result.stdout)
+    return result.returncode
+
+
 def main(argv):
     if os.geteuid() != 0:
         return 64
@@ -181,6 +192,8 @@ def main(argv):
             return 0
         if argv == ["read-logs"]:
             return read_logs()
+        if argv == ["system-inventory"]:
+            return read_inventory()
         if len(argv) != 1 or argv[0] not in {"restart", "key-enroll", "key-revoke"}:
             return 64
         operation = argv[0]

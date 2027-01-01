@@ -17,6 +17,12 @@ class HealthArgs(BaseModel):
     check: Literal["ssh", "uptime"] = "ssh"
 
 
+class InventoryArgs(BaseModel):
+    """Read-only typed system inventory request."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
 class LogArgs(BaseModel):
     """Bounded selector for one of the target's fixed log sources."""
 
@@ -66,6 +72,7 @@ class Operation:
 
 CATALOG = {
     "host.health": Operation("read", HealthArgs, frozenset({"viewer", "operator"}), True),
+    "system.inventory": Operation("read", InventoryArgs, frozenset({"viewer", "operator"}), True),
     "logs.read": Operation("read", LogArgs, frozenset({"viewer", "operator"}), True),
     # Write dispatch still requires approval, target opt-in, signer and kill switch.
     "service.restart": Operation("high", RestartArgs, frozenset({"operator"}), True),
@@ -122,6 +129,8 @@ class Policy:
         result = {"list_hosts"}
         if any(self.permits(subject, h.name, "host.health") for h in self.config.hosts):
             result.add("host_health")
+        if any(self.permits(subject, h.name, "system.inventory") for h in self.config.hosts):
+            result.add("system_inventory")
         if any(self.permits(subject, h.name, "logs.read") for h in self.config.hosts):
             result.add("read_logs")
         if any(self.can_plan(subject, h.name, "service.restart") for h in self.config.hosts):
