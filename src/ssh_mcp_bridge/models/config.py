@@ -104,6 +104,7 @@ class HostConfig:
     host_key_fingerprint: str = field(default="", repr=False)
     execution_mode: str = "exec"
     disable_pager: bool = True
+    privileged_operations: bool = False
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", self.name):
@@ -128,6 +129,8 @@ class HostConfig:
         object.__setattr__(self, "private_key_path", str(path))
         if not valid_fingerprint(self.host_key_fingerprint):
             raise ValueError("Valid independently verified SHA256 host key fingerprint required")
+        if type(self.privileged_operations) is not bool or (self.privileged_operations and self.username != "mcpz-agent"):
+            raise ValueError("Privileged targets require the dedicated MCPZ SSH account")
         if self.execution_mode not in {"exec", "shell"} or type(self.disable_pager) is not bool:
             raise ValueError("Invalid execution settings")
 
@@ -151,6 +154,7 @@ class SecurityConfig:
     writes_enabled: bool = False
     approval_audience: str | None = None
     approval_origin: str | None = None
+    approval_signing_key_path: str | None = field(default=None, repr=False)
     state_path: str = field(default_factory=lambda: os.getenv("MCPZ_STATE_PATH", "~/.local/share/mcpz/state.db"))
 
     def __post_init__(self):
@@ -181,6 +185,11 @@ class Config:
             raise ValueError("Each host must have a distinct private key path")
         if any(grant.host not in names for grant in self.grants):
             raise ValueError("Grant references unknown host")
+        signer = self.security.approval_signing_key_path
+        if signer is not None:
+            signing_path = Path(signer).expanduser()
+            if not signing_path.is_absolute() or signing_path.resolve() in keys:
+                raise ValueError("Approval signer must be a separate absolute private key path")
         grant_pairs = [(grant.subject, grant.host) for grant in self.grants]
         if len(set(grant_pairs)) != len(grant_pairs):
             raise ValueError("Duplicate subject/host grant")

@@ -1,16 +1,23 @@
 """SSH session pool manager."""
 
+import base64
 import hashlib
 import logging
 import posixpath
+import os
+import re
+import uuid
+from contextlib import contextmanager
 import stat
 import threading
 import time
 from collections import defaultdict
 from pathlib import Path
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from typing import Dict, List
 
-from ssh_mcp_bridge.core.ssh_session import SshSession, fingerprint, load_private_key
+from ssh_mcp_bridge.core.ssh_session import OutcomeUnknown, SshSession, fingerprint, load_private_key
 from ssh_mcp_bridge.models.config import Config
 from ssh_mcp_bridge.models.policy import HealthArgs, Policy, PolicyDenied
 from ssh_mcp_bridge.storage.identity import current_subject
@@ -24,6 +31,7 @@ class SshSessionManager:
     def __init__(self, config: Config):
         self.config = config
         self.policy = Policy(config)
+        self.operation_locks = {host.name: threading.Lock() for host in config.hosts}
         self.sessions: Dict[str, List[SshSession]] = defaultdict(list)
         self.lock = threading.RLock()
         self.cleanup_thread = None
@@ -40,6 +48,13 @@ class SshSessionManager:
             raise ValueError("Inventory contains an unreadable or insecure SSH credential") from None
         if len(keys) != len(set(keys)):
             raise ValueError("Each host must use distinct SSH key material")
+        if any(host.privileged_operations for host in self.config.hosts):
+            signer = self._approval_signer()
+            public = signer.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+            blob = base64.b64decode(public.split()[1])
+            signer_pin = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+            if signer_pin in keys:
+                raise ValueError("Approval signer cannot reuse an SSH credential")
         logger.info("Starting SSH session manager")
         self.running = True
 
@@ -67,6 +82,16 @@ class SshSessionManager:
         """List all configured hosts."""
         return [{"name": host.name} for host in self.config.hosts]
 
+    @contextmanager
+    def _operation_slot(self, host):
+        lock = self.operation_locks.get(host)
+        if lock is None or not lock.acquire(blocking=False):
+            raise PolicyDenied("Target busy or unavailable")
+        try:
+            yield
+        finally:
+            lock.release()
+
     def execute_operation(self, host: str, operation: str, args: dict, *, cancel=None) -> dict:
         """The only supported execution entry; re-authorize at SSH boundary."""
         validated = self.policy.authorize(current_subject.get(), host, operation, args)
@@ -77,18 +102,70 @@ class SshSessionManager:
             raise PolicyDenied("Operation denied by policy")
         # No interpolation of user data into shell or argv.
         command = {"ssh": "/bin/true", "uptime": "/usr/bin/uptime"}[validated.check]
-        session = self._get_or_create_session(host)
-        result = session.execute_command(command, cancel=cancel) if cancel is not None else session.execute_command(command)
+        with self._operation_slot(host):
+            session = self._get_or_create_session(host)
+            result = session.execute_command(command, cancel=cancel) if cancel is not None else session.execute_command(command)
         return {"host": host, "check": validated.check, "healthy": result.exit_status == 0,
                 "exit_code": result.exit_status, "truncated": getattr(result, "truncated", False)}
 
     def preview_write_precondition(self, host: str, operation: str, args: dict):
-        # #12 supplies an independently constrained typed target adapter.
-        return None
+        self.policy.authorize_plan(current_subject.get(), host, operation, args)
+        config = self.config.get_host(host)
+        if (config is None or not config.privileged_operations or operation != "service.restart"
+                or not self.config.security.approval_signing_key_path):
+            return None
+        with self._operation_slot(host):
+            result = self._get_or_create_session(host).execute_command("mcpz-state-v1")
+        if result.exit_status != 0 or result.truncated or not re.fullmatch(r"[a-f0-9]{64}", result.output):
+            raise PolicyDenied("Target precondition unavailable")
+        return result.output
+
+    def _approval_signer(self) -> Ed25519PrivateKey:
+        path = self.config.security.approval_signing_key_path
+        if not path:
+            raise PolicyDenied("Approval signer unavailable")
+        fd = os.open(Path(path).expanduser(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as key_file:
+            info = os.fstat(key_file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+                raise PolicyDenied("Unsafe approval signer")
+            key = serialization.load_pem_private_key(key_file.read(8192), password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise PolicyDenied("Invalid approval signer")
+        return key
 
     def execute_approved_operation(self, host: str, operation: str, args: dict, *,
-                                   preconditions: dict, cancel=None):
-        raise PolicyDenied("No approved write adapter is enabled")
+                                   preconditions: dict, state, job_id: str, cancel=None):
+        # The actual SSH boundary rechecks durable proof; callers cannot supply
+        # a model confirmation flag or fabricate a digest to bypass approval.
+        from ssh_mcp_bridge.services.approvals import validate_consumed_job
+
+        subject = current_subject.get()
+        if subject is None:
+            raise PolicyDenied("Independent approval required")
+        with state.transaction() as conn:
+            plan = validate_consumed_job(conn, self, job_id, subject, host, operation, args)
+        config = self.config.get_host(host)
+        if (config is None or not config.privileged_operations or operation != "service.restart"
+                or preconditions != plan["preconditions"] or not self.config.security.approval_signing_key_path):
+            raise PolicyDenied("Write adapter unavailable")
+        expected = preconditions["target_state"]
+        if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+            raise PolicyDenied("Target precondition unavailable")
+        # A separate owner-only key; SSH credentials cannot sign approvals.
+        key = self._approval_signer()
+        job = uuid.UUID(job_id).hex
+        expiry = str(plan["expires_at"])
+        message = f"mcpz-restart-v1\n{host}\n{expected}\n{job}\n{expiry}\n".encode("ascii")
+        signature = key.sign(message).hex()
+        self.policy.authorize_write(subject, host, operation, args)
+        with self._operation_slot(host):
+            self.policy.authorize_write(subject, host, operation, args)
+            result = self._get_or_create_session(host).execute_command(
+                "mcpz-restart-v1", input_data=f"{expected} {job} {expiry} {signature}".encode("ascii"), cancel=cancel)
+        if result.exit_status == 76:
+            raise OutcomeUnknown("Restart outcome unknown")
+        return {"exit_code": result.exit_status, "truncated": result.truncated}
 
     def execute_command(self, *args, **kwargs):
         raise PolicyDenied("Raw commands are disabled")
@@ -121,6 +198,8 @@ class SshSessionManager:
         resolved_path = path.expanduser().resolve(strict=False)
         protected = [Path(self.config.security.state_path).expanduser().absolute().parent]
         protected.extend(Path(host.private_key_path).parent for host in self.config.hosts)
+        if self.config.security.approval_signing_key_path:
+            protected.append(Path(self.config.security.approval_signing_key_path).expanduser().parent)
         if any(self._is_relative_to(resolved_path, root.resolve()) for root in protected):
             raise ValueError("Protected runtime path")
         allowed_paths = [

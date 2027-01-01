@@ -89,23 +89,6 @@ def load_private_key(path: str) -> paramiko.PKey:
         raise ValueError("Unsupported private key")
 
 
-# Environment variables to disable pagers
-PAGER_DISABLE_ENV = {
-    "PAGER": "cat",
-    "SYSTEMD_PAGER": "",
-    "GIT_PAGER": "cat",
-    "LESS": "-F -X -R",
-    "MANPAGER": "cat",
-    "BAT_PAGER": "",
-}
-
-PAGER_COMMANDS = {
-    "journalctl": "--no-pager",
-    "systemctl": "--no-pager",
-    "git": "--no-pager",
-}
-
-
 class SshSession:
     """Manages a persistent SSH connection."""
 
@@ -146,39 +129,29 @@ class SshSession:
         self.last_access = time.time()
         logger.info(f"Connected to {self.host_config.name}")
 
-    def execute_command(self, command: str, *, cancel=None, timeout: float = 20) -> CommandResult:
+    def execute_command(self, command: str, *, cancel=None, timeout: float = 20, input_data: bytes | None = None) -> CommandResult:
         """Bounded noninteractive execution; no raw channel exposed to callers."""
         if self.execution_mode != "exec":
             raise ValueError("Shared shell disabled")
+        if input_data is not None and len(input_data) > 512:
+            raise ValueError("Input limit exceeded")
         if cancel is not None and cancel.is_set():
             raise ExecutionCancelled("Execution cancelled before dispatch")
         if not self.connected:
             self.connect()
         self.last_access = time.time()
         try:
-            return self._execute_exec_mode(command, cancel=cancel, timeout=timeout)
+            return self._execute_exec_mode(command, cancel=cancel, timeout=timeout, input_data=input_data)
         except Exception as error:
             logger.warning("Execution failed on alias %s (%s)", self.host_config.name, type(error).__name__)
             self.close()
             raise
 
     def _preprocess_command(self, command: str) -> str:
-        """Preprocess command to disable pagers."""
-        if not self.disable_pager:
-            return command
+        # Typed commands must reach the forced-command dispatcher verbatim.
+        return command
 
-        command_parts = command.strip().split()
-        if command_parts:
-            base_cmd = command_parts[0]
-            if base_cmd in PAGER_COMMANDS:
-                pager_flag = PAGER_COMMANDS[base_cmd]
-                if pager_flag and pager_flag not in command:
-                    command = f"{base_cmd} {pager_flag} {' '.join(command_parts[1:])}"
-
-        env_prefix = " ".join([f"{k}='{v}'" for k, v in PAGER_DISABLE_ENV.items()])
-        return f"export {env_prefix}; {command}"
-
-    def _execute_exec_mode(self, command: str, *, cancel=None, timeout: float = 20) -> CommandResult:
+    def _execute_exec_mode(self, command: str, *, cancel=None, timeout: float = 20, input_data: bytes | None = None) -> CommandResult:
         """Interleave both SSH streams; retain at most 32 KiB each."""
         deadline = time.monotonic() + timeout
         if self.client is None:
@@ -194,6 +167,8 @@ class SshSession:
         def request_exec():
             try:
                 channel.exec_command(self._preprocess_command(command))
+                if input_data is not None:
+                    channel.sendall(input_data)
                 channel.shutdown_write()
             except Exception as error:
                 request_errors.append(error)

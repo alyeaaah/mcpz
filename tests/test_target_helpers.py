@@ -1,0 +1,130 @@
+"""Rootless tests of exact target dispatcher and signed-proof validation."""
+import importlib.util
+from pathlib import Path
+import time
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+
+def load(name):
+    path = Path(__file__).resolve().parents[1] / "deploy" / "target" / (name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("command", ["", "id", "/bin/sh", "mcpz-state-v1 extra",
+                                     "mcpz-restart-v1; id", "sudo -n /bin/bash", "docker run --privileged",
+                                     "mcpz-restart-v1\n", "mcpz-restart-v1 "])
+def test_dispatch_denies_raw_and_injection(command):
+    with pytest.raises(ValueError):
+        load("dispatch").command_argv(command)
+
+
+def test_dispatch_exact_argv():
+    module = load("dispatch")
+    assert module.command_argv("mcpz-restart-v1") == [
+        "/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "restart"]
+
+
+def test_real_signature_replay_and_stale_baseline(tmp_path, monkeypatch):
+    helper = load("privileged")
+    config, state = tmp_path / "config", tmp_path / "state"
+    config.mkdir(mode=0o700)
+    state.mkdir(mode=0o700)
+    signer = Ed25519PrivateKey.generate()
+    (config / "approval-public.pem").write_bytes(signer.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    (config / "target-alias").write_text("fixture")
+    monkeypatch.setattr(helper, "CONFIG", config)
+    monkeypatch.setattr(helper, "STATE", state)
+    monkeypatch.setattr(helper.os, "geteuid", lambda: 0)
+    # Root ownership is verified in the actual Ubuntu fixture, not faked in production.
+    monkeypatch.setattr(helper, "private_regular", lambda *a, **kw: None)
+    baseline = ["a"*64]
+    monkeypatch.setattr(helper, "state_digest", lambda: baseline[0])
+    actual_run = helper.subprocess.run
+    calls = []
+
+    def run(args, **kwargs):
+        if args[0] == "/usr/bin/openssl":
+            return actual_run(args, **kwargs)
+        assert args == [helper.SYSTEMCTL, "restart", "--no-ask-password", "mcpz-managed.service"]
+        calls.append(args)
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(helper.subprocess, "run", run)
+    job, expiry = "b"*32, str(int(time.time())+100)
+    message = helper.signed_message("fixture", baseline[0], job, expiry)
+    signature = signer.sign(message).hex()
+    proof = [baseline[0], job, expiry, signature]
+    monkeypatch.setattr(helper, "read_proof", lambda: proof)
+    assert helper.main(["restart"]) == 0
+    assert helper.main(["restart"]) != 0
+    assert len(calls) == 1
+    proof[1] = "c"*32   # signature no longer valid
+    assert helper.main(["restart"]) != 0
+    proof[3] = signer.sign(helper.signed_message("fixture", proof[0], proof[1], expiry)).hex()
+    baseline[0] = "d"*64
+    assert helper.main(["restart"]) != 0
+    assert len(calls) == 1
+
+
+def test_gateway_approved_adapter_signs_bound_proof(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from ssh_mcp_bridge.core.session_manager import SshSessionManager
+    from ssh_mcp_bridge.models.config import Config, HostConfig, SecurityConfig
+    from ssh_mcp_bridge.models.policy import Grant, PolicyDenied
+    from ssh_mcp_bridge.services.mcp_service import McpService
+    from ssh_mcp_bridge.storage.identity import current_subject
+    from ssh_mcp_bridge.storage.state import StateStore
+
+    signer = Ed25519PrivateKey.generate()
+    keypath = tmp_path / "signer.pem"
+    keypath.write_bytes(signer.private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    keypath.chmod(0o600)
+    host = HostConfig(name="fixture", host="fixture.invalid", username="mcpz-agent",
+        private_key_path="/private/fixture", host_key_fingerprint="SHA256:"+"A"*43, privileged_operations=True)
+    state = StateStore(tmp_path / "state" / "state.db")
+    config = Config(hosts=[host], security=SecurityConfig(writes_enabled=True,
+        state_path=str(state.path), approval_signing_key_path=str(keypath)), grants=[
+            Grant("oidc:requester", "fixture", "operator", ("service.restart",)),
+            Grant("oidc:approver", "fixture", "approver", ("service.restart",)),
+        ])
+    manager = SshSessionManager(config)
+    calls = []
+    baseline = "a"*64
+
+    def execute(command, **kwargs):
+        if command == "mcpz-state-v1":
+            return SimpleNamespace(exit_status=0, truncated=False, output=baseline)
+        assert command == "mcpz-restart-v1"
+        expected, job, expiry, proof = kwargs["input_data"].decode().split()
+        signer.public_key().verify(bytes.fromhex(proof),
+            load("privileged").signed_message("fixture", expected, job, expiry))
+        calls.append(job)
+        return SimpleNamespace(exit_status=0, truncated=False)
+
+    monkeypatch.setattr(manager, "_get_or_create_session", lambda alias: SimpleNamespace(execute_command=execute))
+    service = McpService(manager, state)
+    reset = current_subject.set("oidc:requester")
+    try:
+        with pytest.raises(PolicyDenied):
+            manager.execute_approved_operation("fixture", "service.restart", {"service": "mcpz"},
+                preconditions={}, state=state, job_id=str(uuid4()))
+        preview = service.plan_operation("fixture", "service.restart", "mcpz")
+        result = service.approvals.decide(preview["plan"]["id"], "oidc:approver", preview["digest"], "approve")
+        for _ in range(100):
+            status = service.job_status(result["job_id"])
+            if status["state"] not in {"queued", "running"}:
+                break
+            time.sleep(0.01)
+        assert status["state"] == "succeeded" and len(calls) == 1
+    finally:
+        current_subject.reset(reset)
+        service.jobs.stop()

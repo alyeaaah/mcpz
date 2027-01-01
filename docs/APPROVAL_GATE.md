@@ -60,9 +60,6 @@ if active remote work must be reconciled. Removing the sentinel alone
 does not approve work. Never deploy with writes enabled until #12's
 independent target-side helpers and final security batch are accepted.
 
-This PR proves the state machine with an explicitly synthetic adapter;
-the actual service.restart path remains disabled and supplies no
-target precondition until #12. No real target or production mutation
-is used in tests. Rollback by disabling writes, stopping the service,
+The state machine is tested with a synthetic adapter. The #12 scoped target helper is opt-in only; see [least privilege](LEAST_PRIVILEGE.md). No real production target or mutation is used in tests. Rollback by disabling writes, stopping the service,
 and restoring a verified private state backup; never re-enable raw
 command or bypass approval.

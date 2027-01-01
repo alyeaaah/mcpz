@@ -1,0 +1,23 @@
+#!/usr/bin/python3 -I
+"""Root-installed SSH ForceCommand; runs as the unprivileged MCPZ user."""
+import os
+
+
+def command_argv(command):
+    if command == "/bin/true":
+        return ["/bin/true"]
+    if command == "/usr/bin/uptime":
+        return ["/usr/bin/uptime"]
+    if command == "mcpz-state-v1":
+        return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "state"]
+    if command == "mcpz-restart-v1":
+        return ["/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "restart"]
+    raise ValueError("Operation denied")
+
+
+if __name__ == "__main__":
+    try:
+        argv = command_argv(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
+        os.execve(argv[0], argv, {"PATH": "/usr/bin:/bin", "LANG": "C"})
+    except (ValueError, OSError):
+        raise SystemExit(64)

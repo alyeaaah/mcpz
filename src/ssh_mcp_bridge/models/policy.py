@@ -31,8 +31,8 @@ class Operation:
 
 CATALOG = {
     "host.health": Operation("read", HealthArgs, frozenset({"viewer", "operator"}), True),
-    # Classified but unavailable until approval + privilege boundaries are verified.
-    "service.restart": Operation("high", RestartArgs, frozenset({"operator"}), False),
+    # Write dispatch still requires approval, target opt-in, signer and kill switch.
+    "service.restart": Operation("high", RestartArgs, frozenset({"operator"}), True),
 }
 
 
