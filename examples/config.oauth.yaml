@@ -12,6 +12,9 @@ server:
   allowed_hosts:
     - "ssh-mcp-bridge.yourdomain.com"
   
+  # Set exact operator-managed reverse proxy IPs (never wildcard).
+  trusted_proxy_ips: ["127.0.0.1", "::1"]
+
   # OAuth/OIDC configuration
   oauth:
     enabled: true

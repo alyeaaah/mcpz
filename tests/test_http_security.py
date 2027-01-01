@@ -8,13 +8,19 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi.testclient import TestClient
+from fastapi.testclient import TestClient as ASGITestClient
 from fastmcp.server.auth import MultiAuth, RemoteAuthProvider
 from fastmcp.server.auth.providers.jwt import JWTVerifier, StaticTokenVerifier
 
 from ssh_mcp_bridge.api.http_server import create_fastmcp_auth, create_http_server
 from ssh_mcp_bridge.models.config import Config, HostConfig, OAuthConfig, ServerConfig
 from ssh_mcp_bridge.models.results import CommandResult
+
+
+def TestClient(app, **kwargs):
+    kwargs.setdefault("base_url", "http://localhost")
+    kwargs.setdefault("client", ("127.0.0.1", 50000))
+    return ASGITestClient(app, **kwargs)
 
 
 class FakeService:
@@ -172,7 +178,7 @@ def test_jwt_verifier_checks_signature_issuer_audience_and_scope():
 
     verifier._get_verification_key = verification_key
     claims = {
-        "iss": "https://identity.example",
+        "iss": "https://identity.example/",
         "aud": "ssh-api",
         "sub": "client-1",
         "scope": "mcp:execute",
@@ -209,6 +215,7 @@ def test_jwt_mode_publishes_rfc9728_protected_resource_metadata():
         FakeService(),
         ServerConfig(
             auth_mode="oidc",
+            allowed_hosts=["mcp.example.com"],
             oauth=OAuthConfig(
                 enabled=True,
                 provider="jwt",
@@ -363,32 +370,14 @@ def test_remote_wildcard_host_and_origin_are_rejected():
         )
 
 
-def test_anonymous_http_is_local_unless_remote_risk_is_explicitly_accepted():
-    local_app = create_http_server(FakeService(), ServerConfig(auth_mode="none"))
-    remote_app = create_http_server(
-        FakeService(),
-        ServerConfig(
-            host="0.0.0.0",
-            auth_mode="none",
-            allowed_hosts=["mcp.example.com"],
-            allow_unauthenticated_http=True,
-        ),
-    )
-
-    assert local_app is not None
-    assert remote_app is not None
-
+def test_anonymous_http_is_rejected_even_with_legacy_opt_in():
+    for host in ("127.0.0.1", "0.0.0.0"):
+        with pytest.raises(ValueError, match="Unauthenticated HTTP"):
+            create_http_server(FakeService(), ServerConfig(host=host, auth_mode="none",
+                allowed_hosts=["mcp.example.com"], allow_unauthenticated_http=True))
     with pytest.raises(ValueError, match="cors_origins"):
-        create_http_server(
-            FakeService(),
-            ServerConfig(
-                host="0.0.0.0",
-                auth_mode="api_key",
-                api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
-                allowed_hosts=["mcp.example.com"],
-                cors_origins=["*"],
-            ),
-        )
+        create_http_server(FakeService(), ServerConfig(host="0.0.0.0", auth_mode="api_key",
+            api_key="test-secret", allowed_hosts=["mcp.example.com"], cors_origins=["*"]))  # pragma: allowlist secret
 
 
 def test_http_rejects_shared_shell_sessions_by_default():
@@ -399,19 +388,11 @@ def test_http_rejects_shared_shell_sessions_by_default():
         create_http_server(FakeService(app_config), server_config)
 
 
-def test_explicit_single_principal_shell_opt_in_is_accepted():
+def test_explicit_single_principal_shell_opt_in_is_rejected():
     app_config = Config(hosts=[HostConfig(name="shell-host", execution_mode="shell")])
-
-    app = create_http_server(
-        FakeService(app_config),
-        ServerConfig(
-            auth_mode="api_key",
-            api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
-            allow_shared_shell_sessions=True,
-        ),
-    )
-
-    assert app is not None
+    with pytest.raises(ValueError, match="shared shell sessions"):
+        create_http_server(FakeService(app_config), ServerConfig(auth_mode="api_key",
+            api_key="test-secret", allow_shared_shell_sessions=True))  # pragma: allowlist secret
 
 
 def test_mcp_endpoint_requires_configured_api_key():
@@ -469,30 +450,15 @@ def test_mcp_endpoint_rejects_untrusted_browser_origin():
 
 
 def test_mcp_endpoint_rejects_untrusted_host_and_accepts_trusted_origin():
-    app = create_http_server(
-        FakeService(),
-        ServerConfig(
-            host="0.0.0.0",
-            auth_mode="api_key",
-            api_key="test-secret",  # pragma: allowlist secret (synthetic test fixture)
-            allowed_hosts=["mcp.example.com"],
-            cors_origins=["https://trusted.example"],
-        ),
-    )
-
-    with TestClient(app, base_url="https://mcp.example.com") as client:
-        rejected = client.post(
-            "/mcp",
-            headers=mcp_headers(Host="evil.example"),
-            json=mcp_tools_list_request(),
-        )
-        accepted = client.post(
-            "/mcp",
-            headers=mcp_headers(Origin="https://trusted.example"),
-            json=mcp_tools_list_request(),
-        )
-
-    assert rejected.status_code == 421
+    app = create_http_server(FakeService(), ServerConfig(auth_mode="api_key",
+        api_key="test-secret", allowed_hosts=["localhost"],  # pragma: allowlist secret
+        cors_origins=["https://trusted.example"]))
+    with TestClient(app) as client:
+        rejected = client.post("/mcp", headers=mcp_headers(Host="evil.example"),
+                               json=mcp_tools_list_request())
+        accepted = client.post("/mcp", headers=mcp_headers(Origin="https://trusted.example"),
+                               json=mcp_tools_list_request())
+    assert rejected.status_code in {403, 421}
     assert accepted.status_code == 200
 
 
@@ -537,18 +503,9 @@ def test_rest_rate_limit_is_applied_per_authenticated_client():
     assert second.json() == {"detail": "Rate limit exceeded"}
 
 
-def test_rest_rate_limit_applies_to_anonymous_clients():
-    app = create_http_server(
-        FakeService(),
-        ServerConfig(auth_mode="none", rate_limit_per_minute=1),
-    )
-
-    with TestClient(app) as client:
-        first = client.get("/api/v1/hosts")
-        second = client.get("/api/v1/hosts")
-
-    assert first.status_code == 200
-    assert second.status_code == 429
+def test_anonymous_rest_cannot_be_enabled():
+    with pytest.raises(ValueError, match="Unauthenticated HTTP"):
+        create_http_server(FakeService(), ServerConfig(auth_mode="none", rate_limit_per_minute=1))
 
 
 def test_mcp_preserves_expected_error_details_for_the_client():
@@ -713,7 +670,7 @@ def test_rest_compatibility_routes_share_auth_and_serialize_results():
 
 def test_mcpz_http_identity(monkeypatch):
     monkeypatch.delenv("AUTH_MODE", raising=False)
-    app = create_http_server(FakeService(), ServerConfig(auth_mode="none"))
+    app = create_http_server(FakeService(), ServerConfig(auth_mode="api_key", api_key="test-secret"))  # pragma: allowlist secret
 
     with TestClient(app, base_url="http://localhost") as client:
         response = client.get("/health")
@@ -721,3 +678,88 @@ def test_mcpz_http_identity(monkeypatch):
     assert response.status_code == 200
     assert response.json()["service"] == "mcpz"
     assert app.title == "MCPZ API"
+
+
+@pytest.fixture
+def remote_oidc(monkeypatch):
+    from ssh_mcp_bridge.api.identity import SubjectJWTVerifier
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = key.public_key().public_bytes(serialization.Encoding.PEM,
+                                               serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    async def verification_key(self, _token):
+        return public_key
+
+    monkeypatch.setattr(SubjectJWTVerifier, "_get_verification_key", verification_key)
+    config = ServerConfig(host="0.0.0.0", auth_mode="oidc",
+        allowed_hosts=["mcp.example.com"], cors_origins=["https://trusted.example"],
+        oauth=OAuthConfig(enabled=True, issuer="https://id.example/", audience="mcpz-api",
+            jwks_uri="https://id.example/jwks", base_url="https://mcp.example.com",
+            required_scopes=["mcp:read"]))
+    claims = {"iss": "https://id.example/", "aud": "mcpz-api", "sub": "operator-a",
+              "azp": "client-a", "exp": int(time.time()) + 300, "scope": "mcp:read"}
+    return config, key, claims
+
+
+def test_remote_oidc_lists_tools_and_rest_rejects_spoofing(remote_oidc):
+    config, key, claims = remote_oidc
+    bearer = jwt.encode(claims, key, algorithm="RS256")
+    app = create_http_server(FakeService(), config)
+    with TestClient(app, base_url="https://mcp.example.com", client=("192.0.2.1", 1234)) as client:
+        assert client.get("/api/v1/hosts", headers=mcp_headers(bearer)).status_code == 200
+        response = client.post("/mcp", headers=mcp_headers(bearer), json=mcp_tools_list_request())
+        assert response.status_code == 200 and "list_hosts" in response.text
+        assert client.get("/api/v1/hosts").status_code == 401
+        assert client.get("/api/v1/hosts", headers=mcp_headers(bearer, Origin="https://evil.example")).status_code == 403
+        assert client.get("/api/v1/hosts", headers=mcp_headers(bearer, Host="evil.example")).status_code == 421
+    with TestClient(app, base_url="http://mcp.example.com") as client:
+        assert client.get("/api/v1/hosts", headers=mcp_headers(bearer, **{"X-Forwarded-Proto": "https"})).status_code == 400
+
+
+@pytest.mark.parametrize("claim, value", [("sub", None), ("sub", ""), ("exp", None),
+    ("exp", 1), ("nbf", 4_000_000_000), ("iss", "https://id.example"),
+    ("aud", "other-api")])
+def test_remote_oidc_rejects_missing_or_invalid_signed_claims(remote_oidc, claim, value):
+    config, key, claims = remote_oidc
+    if value is None:
+        claims.pop(claim, None)
+    else:
+        claims[claim] = value
+    bearer = jwt.encode(claims, key, algorithm="RS256")
+    app = create_http_server(FakeService(), config)
+    with TestClient(app, base_url="https://mcp.example.com") as client:
+        assert client.get("/api/v1/hosts", headers=mcp_headers(bearer)).status_code == 401
+        assert client.post("/mcp", headers=mcp_headers(bearer), json=mcp_tools_list_request()).status_code == 401
+
+
+def test_remote_rate_limits_use_subject_not_client_id(remote_oidc):
+    config, key, claims = remote_oidc
+    config.rate_limit_per_minute = 1
+    app = create_http_server(FakeService(), config)
+    one = jwt.encode(claims, key, algorithm="RS256")
+    two = jwt.encode({**claims, "sub": "operator-b"}, key, algorithm="RS256")
+    alternate_client = jwt.encode({**claims, "azp": "other-client"}, key, algorithm="RS256")
+    with TestClient(app, base_url="https://mcp.example.com") as client:
+        for endpoint in ("/api/v1/hosts", "/mcp"):
+            def send(token):
+                if endpoint == "/mcp":
+                    return client.post(endpoint, headers=mcp_headers(token), json=mcp_tools_list_request())
+                return client.get(endpoint, headers=mcp_headers(token))
+            assert send(one).status_code == 200
+            denied = send(alternate_client)
+            assert denied.status_code == 429 or "Rate limit exceeded" in denied.text
+            allowed = send(two)
+            assert allowed.status_code == 200 and "Rate limit exceeded" not in allowed.text
+
+
+def test_remote_static_key_and_wildcard_proxy_rejected():
+    with pytest.raises(ValueError, match="OIDC JWT"):
+        create_http_server(FakeService(), ServerConfig(host="0.0.0.0", auth_mode="api_key",
+            api_key="test-secret", allowed_hosts=["mcp.example.com"]))  # pragma: allowlist secret
+    with pytest.raises(ValueError):
+        ServerConfig(trusted_proxy_ips=["*"])
+    app = create_http_server(FakeService(), ServerConfig(auth_mode="api_key",
+        api_key="test-secret"))  # pragma: allowlist secret
+    with TestClient(app, client=("192.0.2.1", 1234)) as client:
+        assert client.get("/api/v1/hosts", headers=mcp_headers()).status_code == 403
