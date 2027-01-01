@@ -206,7 +206,7 @@ def check_compose():
     name, root = PREFIX + "app", common.STATE / "project"
     root.mkdir()
     secret = common.STATE / "app.env"
-    secret.write_text("DB_PASSWORD=synthetic-value\n")
+    secret.write_text("DB_PASSWORD=synthetic-value\n")  # pragma: allowlist secret (synthetic example or test fixture)
     secret.chmod(0o600)
     (root / "web").mkdir()
     (root / "web" / "Dockerfile").write_text(f"FROM {BASE}\nCOPY index.html /site/index.html\nWORKDIR /site\n")

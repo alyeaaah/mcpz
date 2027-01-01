@@ -18,12 +18,13 @@ from ssh_mcp_bridge.core.session_manager import SshSessionManager
 from ssh_mcp_bridge.models.config import Config, load_config
 from ssh_mcp_bridge.services.mcp_service import McpService
 from ssh_mcp_bridge.utils.logging import setup_logging
+from ssh_mcp_bridge.version import __version__
 from ssh_mcp_bridge.storage.state import StateStore
 
 logger = logging.getLogger(__name__)
 
 # Version info
-VERSION = "2.2.0"
+VERSION = __version__
 
 
 class Application:
@@ -236,12 +237,14 @@ def main():
         app.initialize()
 
         logger.info("Starting application")
-        app.run()
+        try:
+            app.run()
+        finally:
+            # Also after SIGTERM: finish or mark running jobs and release the worker lock.
+            app.shutdown()
 
     except KeyboardInterrupt:
         logger.info("Received shutdown signal")
-        if "app" in locals():
-            app.shutdown()
         sys.exit(0)
     except Exception as e:
         logger.error("Fatal error (%s)", type(e).__name__)

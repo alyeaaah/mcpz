@@ -15,6 +15,7 @@ from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 from starlette.responses import JSONResponse
 
+from ssh_mcp_bridge.version import __version__
 from ssh_mcp_bridge.api.identity import SubjectJWTVerifier, require_https_url
 from ssh_mcp_bridge.api.mcp_server import create_mcp_server
 from ssh_mcp_bridge.api.dashboard import register_dashboard
@@ -263,7 +264,7 @@ def create_http_server(
     app = FastAPI(
         title="MCPZ API",
         description="HTTP API for MCPZ",
-        version="2.2.0",
+        version=__version__,
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
@@ -287,6 +288,12 @@ def create_http_server(
 
     @app.middleware("http")
     async def enforce_transport(request: Request, call_next):
+        if request.url.path == "/ready":
+            # Container health check only; an ingress forwards its client's address.
+            if (request.client is None or not _is_loopback_host(request.client.host)
+                    or any(name in request.headers for name in ("x-forwarded-for", "x-forwarded-proto", "forwarded"))):
+                return JSONResponse({"detail": "Not Found"}, status_code=404)
+            return await call_next(request)
         if not remote and (request.client is None or not _is_loopback_host(request.client.host)
                            or not _is_loopback_host(request.url.hostname or "")):
             return JSONResponse({"detail": "Development HTTP is loopback only"}, status_code=403)
@@ -369,9 +376,21 @@ def create_http_server(
         return {
             "status": "healthy",
             "service": "mcpz",
-            "version": "2.2.0",
+            "version": __version__,
             "auth_enabled": fastmcp_auth is not None,
         }
+
+    @app.get("/ready", include_in_schema=False)
+    def readiness():
+        """Ready means jobs can run and security state can be written."""
+        try:
+            if service.jobs.closed or not service.session_manager.running:
+                raise ValueError("Workers are stopped")
+            service.state.check_ready()
+        except Exception as error:
+            logger.error("Readiness check failed (%s)", type(error).__name__)
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        return {"status": "ready", "version": __version__}
 
     # REST API endpoints (for direct HTTP access, not primary MCP interface)
     @app.get("/api/v1/hosts", dependencies=[Depends(verify_authentication)])

@@ -12,7 +12,7 @@ CONFLICTS = ("docker.io", "docker-compose", "docker-compose-v2", "docker-doc", "
              "moby-engine")
 OFFICIAL = "https://download.docker.com/linux/ubuntu"
 # Docker Release (CE deb) signing key.
-OFFICIAL_FINGERPRINT = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+OFFICIAL_FINGERPRINT = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"  # pragma: allowlist secret (public signing key fingerprint)
 SOURCE = Path("/etc/apt/sources.list.d/mcpz-docker.sources")
 KEYRING = Path("/etc/apt/keyrings/mcpz-docker.asc")
 OS_RELEASE = Path("/etc/os-release")

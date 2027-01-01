@@ -52,12 +52,13 @@ docker cp -q "$work/ca.crt" "$name:/usr/local/share/ca-certificates/fixture-ca.c
 docker exec "$name" update-ca-certificates >/dev/null 2>&1
 docker exec "$name" bash /usr/local/bin/git-server start
 smoke() {
-  docker run --rm --network "$name" --user "$(id -u):$(id -g)" -e PYTHONPATH=/app/src:/fixture \
+  docker run --rm --network "$name" --user "$(id -u):$(id -g)" -e PYTHONPATH=/app/src:/fixture:/shared \
     --mount "type=bind,src=$work,dst=/keys,readonly" \
     --mount "type=bind,src=$PWD/ci/operations-fixture,dst=/fixture,readonly" \
+    --mount "type=bind,src=$PWD/ci/https_gateway.py,dst=/shared/https_gateway.py,readonly" \
     --entrypoint python mcpz-ci:local "/fixture/smoke_$1.py"
 }
-for suite in ${*:-system docker_install nginx tls git}; do
+for suite in ${*:-system docker_install nginx tls git e2e}; do
   if [ "$suite" = tls ]; then  # The manual operator step: registering the ACME account.
     docker exec "$name" certbot register --non-interactive --agree-tos --register-unsafely-without-email \
       --server "https://$ca_host/directory" >/dev/null 2>&1 || { docker logs "$name-ca" | tail -20; exit 1; }

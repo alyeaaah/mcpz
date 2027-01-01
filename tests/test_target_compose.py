@@ -46,7 +46,7 @@ volumes: {{data: }}
     {"volumes": ["data:/x"]}, {"volumes": [{"type": "bind", "source": "/", "target": "/x"}]}, {"ports": ["80"]},
     {"ports": ["0.0.0.0:8000:80"]}, {"ports": ["9000:80"]}, {"ports": ["8000-8005:80-85"]}, {"image": "ghcr.io/example/app:latest"},
     {"image": "${IMAGE}"}, {"environment": {"X": "${HOME}"}}, {"environment": {"X": "$HOME"}},
-    {"environment": {"DB_PASSWORD": "literal"}}, {"environment": ["API_TOKEN=literal"]}, {"environment": ["HOST_VARIABLE"]},
+    {"environment": {"DB_PASSWORD": "literal"}}, {"environment": ["API_TOKEN=literal"]}, {"environment": ["HOST_VARIABLE"]},  # pragma: allowlist secret (synthetic example or test fixture)
     {"command": "sh -c id"}, {"command": ["echo", "${DB_PASSWORD}"]}, {"mem_limit": "9g"}, {"userns_mode": "host"},
     {"labels": {"io.mcpz.managed": "false"}}, {"networks": ["other"]}, {"runtime": "x"}, {"build": "."},
     {"volumes_from": ["x"]}, {"secrets": ["x"]}, {"configs": ["x"]}, {"user": "root"}, {"cpus": 99}, {"restart": "sometimes"},

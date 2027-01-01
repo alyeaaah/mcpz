@@ -32,7 +32,7 @@ def test_workflow_is_manual_pinned_and_least_privilege():
 
 @pytest.mark.parametrize("change", [
     {"host": "x; id"}, {"host_key": "ssh-ed25519 AAA' > x"}, {"repository": "a/b/c"}, {"project": "../x"}, {"port": 0},
-    {"deploy_key": "-----BEGIN OPENSSH PRIVATE KEY-----"}, {"compose_file": "$(id).yaml"}])
+    {"deploy_key": "-----BEGIN OPENSSH PRIVATE KEY-----"}, {"compose_file": "$(id).yaml"}])  # pragma: allowlist secret (synthetic example or test fixture)
 def test_generator_rejects_unsafe_values(change):
     with pytest.raises(ValueError):
         github_setup.build(**{**VALUES, **change})

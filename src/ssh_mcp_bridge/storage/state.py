@@ -1,6 +1,7 @@
 """Versioned SQLite security state; private, bounded metadata only."""
 import hashlib
 import os
+import shutil
 import sqlite3
 import stat
 import time
@@ -161,6 +162,31 @@ class StateStore:
         with self.transaction() as conn:
             return conn.execute("DELETE FROM audit_events WHERE created_at<?",
                                 (int(time.time()) - retention_days * 86400,)).rowcount
+
+    def prune_history(self, *, retention_days: int) -> dict:
+        """Delete old finished work. Uncertain jobs stay until someone reconciles them."""
+        if not 7 <= retention_days <= 3650:
+            raise ValueError("Retention must be between 7 and 3650 days")
+        cutoff = int(time.time()) - retention_days * 86400
+        with self.transaction() as conn:
+            keep = "SELECT id FROM jobs WHERE state IN ('queued','running','outcome_unknown') OR updated_at>=:cutoff"
+            steps = {
+                "audit_events": f"created_at<:cutoff AND (job_id IS NULL OR job_id NOT IN ({keep}))",
+                "jobs": f"id NOT IN ({keep}) AND id NOT IN (SELECT job_id FROM audit_events WHERE job_id IS NOT NULL)",
+                "approvals": """decided_at<:cutoff AND plan_id NOT IN (SELECT plan_id FROM jobs WHERE plan_id IS NOT NULL)
+                    AND id NOT IN (SELECT approval_id FROM audit_events WHERE approval_id IS NOT NULL)""",
+                "plans": """expires_at<:cutoff AND id NOT IN (SELECT plan_id FROM approvals)
+                    AND id NOT IN (SELECT plan_id FROM jobs WHERE plan_id IS NOT NULL)""",
+            }
+            return {table: conn.execute(f"DELETE FROM {table} WHERE {where}", {"cutoff": cutoff}).rowcount
+                    for table, where in steps.items()}
+
+    def check_ready(self) -> None:
+        """Prove that state can be read and a write transaction can be opened."""
+        with self.transaction() as conn:
+            conn.execute("SELECT count(*) FROM key_metadata").fetchone()
+        if shutil.disk_usage(self.path.parent).free < 64 * 1024 * 1024:
+            raise ValueError("State volume is almost full")
 
     def backup(self, destination: Path) -> None:
         target = destination.expanduser().absolute()

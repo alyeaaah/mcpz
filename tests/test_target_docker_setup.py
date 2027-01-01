@@ -5,7 +5,7 @@ from tests.target_support import install_fake, load_target, write_policy
 
 PACKAGES = ("containerd.io", "docker-buildx-plugin", "docker-ce", "docker-ce-cli", "docker-compose-plugin")
 VERSIONS = {name: "1.0" for name in PACKAGES}
-PIN = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+PIN = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"  # pragma: allowlist secret (public signing key fingerprint)
 
 
 @pytest.fixture

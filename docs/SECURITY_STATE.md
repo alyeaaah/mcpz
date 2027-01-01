@@ -1,4 +1,4 @@
-# Security state and recovery (schema v3)
+# Security state and recovery (schema v4)
 
 MCPZ creates a SQLite DB with versioned tables for immutable plans,
 approvals, jobs, audit events and public key metadata, plus foreign key
@@ -30,7 +30,8 @@ on encrypted storage and apply an external backup retention policy.
 `export_audit(limit=1000, since=...)` returns bounded metadata for external
 audit export; `prune_audit(retention_days=...)` explicitly removes expired
 audit rows. Set policy per operational needs and export before pruning.
-Plan/job retention is not automated; retain and reconcile uncertain jobs.
+`python -m ssh_mcp_bridge.admin` offers `backup`, `verify`, `export-audit` and `prune`;
+see [deployment](DEPLOYMENT.md). Pruning keeps uncertain jobs until they are reconciled.
 
 For restore: stop MCPZ, preserve the current DB in private quarantine,
 verify backup integrity, copy the backup into a private directory with
