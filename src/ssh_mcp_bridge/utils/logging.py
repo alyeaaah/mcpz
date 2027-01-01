@@ -5,6 +5,13 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from ssh_mcp_bridge.storage.redaction import redact
+
+
+class RedactingFormatter(logging.Formatter):
+    def format(self, record):
+        return redact(super().format(record))
+
 
 def setup_logging(
     level: str = "INFO",
@@ -27,6 +34,9 @@ def setup_logging(
         log_file.parent.mkdir(parents=True, exist_ok=True)
         file_handler = logging.FileHandler(log_file)
         handlers.append(file_handler)
+
+    for handler in handlers:
+        handler.setFormatter(RedactingFormatter(format_string))
 
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),

@@ -18,6 +18,7 @@ from ssh_mcp_bridge.core.session_manager import SshSessionManager
 from ssh_mcp_bridge.models.config import Config, load_config
 from ssh_mcp_bridge.services.mcp_service import McpService
 from ssh_mcp_bridge.utils.logging import setup_logging
+from ssh_mcp_bridge.storage.state import StateStore
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ class Application:
         logger.info(f"Session manager started with {len(self.config.hosts)} hosts")
 
         # Initialize service layer
-        self.service = McpService(self.session_manager)
+        self.service = McpService(self.session_manager, StateStore(Path(self.config.security.state_path)))
         logger.info("Service layer initialized")
 
         # Initialize MCP server
@@ -241,7 +242,7 @@ def main():
             app.shutdown()
         sys.exit(0)
     except Exception as e:
-        logger.error(f"Fatal error: {e}", exc_info=True)
+        logger.error("Fatal error (%s)", type(e).__name__)
         sys.exit(1)
 
 

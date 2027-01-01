@@ -16,3 +16,7 @@ ssh_mcp.json
 .ruff_cache
 build
 dist
+
+*.db
+*.db-*
+*.sqlite*

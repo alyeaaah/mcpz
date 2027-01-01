@@ -763,3 +763,30 @@ def test_remote_static_key_and_wildcard_proxy_rejected():
         api_key="test-secret"))  # pragma: allowlist secret
     with TestClient(app, client=("192.0.2.1", 1234)) as client:
         assert client.get("/api/v1/hosts", headers=mcp_headers()).status_code == 403
+
+
+def test_real_service_audit_links_http_and_mcp_verified_subject(remote_oidc, tmp_path):
+    from ssh_mcp_bridge.core.session_manager import SshSessionManager
+    from ssh_mcp_bridge.services.mcp_service import McpService
+    from ssh_mcp_bridge.storage.state import StateStore, actor_reference
+
+    config, key, claims = remote_oidc
+    bearer = jwt.encode(claims, key, algorithm="RS256")
+    state = StateStore(tmp_path / "state" / "state.db")
+    service = McpService(SshSessionManager(Config()), state)
+    app = create_http_server(service, config)
+    with TestClient(app, base_url="https://mcp.example.com", client=("192.0.2.1", 1234)) as client:
+        assert client.get("/api/v1/hosts", headers=mcp_headers(bearer)).status_code == 200
+        request = mcp_tools_list_request()
+        request["method"] = "tools/call"
+        request["params"] = {"name": "list_hosts", "arguments": {}}
+        assert client.post("/mcp", headers=mcp_headers(bearer), json=request).status_code == 200
+        assert client.post("/api/v1/execute", headers=mcp_headers(bearer),
+                           json={"host": "not-enrolled", "command": "untrusted input"}).status_code == 404
+    rows = state.export_audit()
+    assert len(rows) == 6
+    assert {row["actor"] for row in rows} == {actor_reference(claims["sub"])}
+    assert sum(row["outcome"] == "allowed" for row in rows) == 2
+    assert sum(row["outcome"] == "denied" for row in rows) == 1
+    assert "untrusted input" not in state.path.read_bytes().decode("latin-1")
+    assert bearer.encode() not in state.path.read_bytes()

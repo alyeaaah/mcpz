@@ -11,6 +11,8 @@ from fastmcp.server.middleware.rate_limiting import SlidingWindowRateLimitingMid
 from ssh_mcp_bridge.core.ssh_session import SshConnectionError
 from ssh_mcp_bridge.models.results import CommandResult
 from ssh_mcp_bridge.services.mcp_service import McpService
+from ssh_mcp_bridge.storage.identity import current_subject
+from ssh_mcp_bridge.storage.redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -23,15 +25,20 @@ logger = logging.getLogger(__name__)
 _EXPECTED_TOOL_ERRORS = (ValueError, FileNotFoundError, TimeoutError, SshConnectionError)
 
 
-def _visible_errors(func):
+def _visible_errors(func, *, local_stdio):
     """Preserve expected-error messages through FastMCP's error masking."""
 
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
+        token = get_access_token()
+        subject = (token.subject or token.client_id) if token else ("local-stdio" if local_stdio else None)
+        reset = current_subject.set(subject)
         try:
             return func(*args, **kwargs)
         except _EXPECTED_TOOL_ERRORS as error:
-            raise ToolError(str(error)) from error
+            raise ToolError(redact(str(error))) from None
+        finally:
+            current_subject.reset(reset)
 
     return wrapper
 
@@ -41,7 +48,7 @@ def create_mcp_server(
     name: str = "MCPZ",
     auth=None,
     *,
-    mask_error_details: bool = False,
+    mask_error_details: bool = True,
     rate_limit_per_minute: int | None = None,
 ) -> FastMCP:
     """Create and configure FastMCP server.
@@ -55,6 +62,7 @@ def create_mcp_server(
         Configured FastMCP server
     """
     mcp = FastMCP(name, auth=auth, mask_error_details=mask_error_details)
+    visible_errors = functools.partial(_visible_errors, local_stdio=auth is None)
 
     if rate_limit_per_minute is not None:
 
@@ -70,7 +78,7 @@ def create_mcp_server(
         )
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def list_hosts() -> list[dict]:
         """List all available SSH hosts.
 
@@ -83,7 +91,7 @@ def create_mcp_server(
         return service.list_hosts()
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def execute_command(host: str, command: str) -> CommandResult:
         """Execute a command on a specific SSH host.
 
@@ -104,7 +112,7 @@ def create_mcp_server(
         return service.execute_command(host, command)
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def get_working_directory(host: str) -> dict:
         """Get the current working directory for a host's session.
 
@@ -119,7 +127,7 @@ def create_mcp_server(
         return service.get_working_directory(host)
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def get_file_transfer_config() -> dict:
         """Get file-transfer limits and path policy.
 
@@ -138,7 +146,7 @@ def create_mcp_server(
         return service.get_file_transfer_config()
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def stat_remote_path(host: str, remote_path: str) -> dict:
         """Get metadata for a file or directory on a remote SSH host.
 
@@ -152,7 +160,7 @@ def create_mcp_server(
         return service.stat_remote_path(host, remote_path)
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def list_remote_directory(host: str, remote_path: str, limit: int = 200) -> dict:
         """List a directory on a remote SSH host.
 
@@ -167,7 +175,7 @@ def create_mcp_server(
         return service.list_remote_directory(host, remote_path, limit)
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def download_file(
         host: str,
         remote_path: str,
@@ -192,7 +200,7 @@ def create_mcp_server(
         return service.download_file(host, remote_path, local_path, overwrite)
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def upload_file(
         host: str,
         local_path: str,
@@ -218,7 +226,7 @@ def create_mcp_server(
         return service.upload_file(host, local_path, remote_path, overwrite)
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def close_session(host: str) -> dict:
         """Close the SSH session for a specific host.
 
@@ -236,7 +244,7 @@ def create_mcp_server(
         return service.close_session(host)
 
     @mcp.tool()
-    @_visible_errors
+    @visible_errors
     def get_session_stats() -> dict:
         """Get statistics about active SSH sessions.
 

@@ -1,0 +1,166 @@
+"""Versioned SQLite security state; private, bounded metadata only."""
+import hashlib
+import os
+import sqlite3
+import stat
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+SCHEMA = (
+    """CREATE TABLE plans (
+        id TEXT PRIMARY KEY, actor TEXT NOT NULL, host TEXT NOT NULL,
+        operation TEXT NOT NULL, canonical_payload TEXT NOT NULL, digest TEXT NOT NULL,
+        risk TEXT NOT NULL CHECK(risk IN ('read','write','high')),
+        expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+        CHECK(expires_at > created_at), CHECK(length(digest)=64))""",
+    """CREATE TRIGGER immutable_plan BEFORE UPDATE ON plans
+        BEGIN SELECT RAISE(ABORT, 'immutable plan'); END""",
+    """CREATE TABLE approvals (
+        id TEXT PRIMARY KEY, plan_id TEXT NOT NULL UNIQUE REFERENCES plans(id),
+        approver TEXT NOT NULL, digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('approved','rejected','consumed')),
+        decided_at INTEGER NOT NULL, consumed_at INTEGER,
+        CHECK((state='consumed') = (consumed_at IS NOT NULL)))""",
+    """CREATE TABLE jobs (
+        id TEXT PRIMARY KEY, plan_id TEXT UNIQUE REFERENCES plans(id),
+        actor TEXT NOT NULL, host TEXT NOT NULL, operation TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('queued','running','succeeded','failed','cancelled','outcome_unknown')),
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        exit_code INTEGER, truncated INTEGER NOT NULL DEFAULT 0 CHECK(truncated IN (0,1)),
+        UNIQUE(actor, idempotency_key))""",
+    """CREATE TABLE audit_events (
+        id TEXT PRIMARY KEY, actor TEXT NOT NULL, host TEXT, action TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK(outcome IN ('attempt','allowed','denied','failed')),
+        correlation_id TEXT NOT NULL, job_id TEXT REFERENCES jobs(id),
+        approval_id TEXT REFERENCES approvals(id), created_at INTEGER NOT NULL)""",
+    """CREATE INDEX audit_created ON audit_events(created_at)""",
+    """CREATE TABLE key_metadata (
+        id TEXT PRIMARY KEY, purpose TEXT NOT NULL CHECK(purpose IN ('ssh','repository')),
+        scope TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('pending','active','revoked')),
+        created_at INTEGER NOT NULL, rotated_at INTEGER)""",
+)
+
+ACTIONS = frozenset({"list_hosts", "execute_command", "get_working_directory", "stat_remote_path",
+                     "list_remote_directory", "download_file", "upload_file",
+                     "get_file_transfer_config", "close_session", "get_session_stats",
+                     "policy", "job", "approval", "key"})
+
+
+def actor_reference(subject: str) -> str:
+    """Correlate verified subjects without persisting arbitrary identity strings."""
+    return hashlib.sha256(subject.encode("utf-8")).hexdigest()
+
+
+def _private_directory(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077
+            or info.st_uid != os.geteuid() or path.resolve() != path):
+        raise ValueError("State directory must be private and owned by MCPZ")
+
+
+def _private_file(path: Path, *, exclusive: bool = False) -> None:
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    if exclusive:
+        flags |= os.O_EXCL
+    fd = os.open(path, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
+                or info.st_uid != os.geteuid() or info.st_nlink != 1):
+            raise ValueError("State file must be private and owned by MCPZ")
+    finally:
+        os.close(fd)
+
+
+class StateStore:
+    def __init__(self, path: Path):
+        self.path = path.expanduser().absolute()
+        _private_directory(self.path.parent)
+        _private_file(self.path)
+        with self.transaction() as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                for statement in SCHEMA:
+                    conn.execute(statement)
+                conn.execute("PRAGMA user_version=1")
+            elif version != 1:
+                raise ValueError("Unsupported security state schema")
+
+    def _connect(self) -> sqlite3.Connection:
+        _private_file(self.path)
+        conn = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA secure_delete=ON")
+        return conn
+
+    @contextmanager
+    def transaction(self):
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def audit(self, subject: str, host: str | None, action: str, outcome: str,
+              correlation_id: str, *, job_id: str | None = None,
+              approval_id: str | None = None) -> None:
+        if action not in ACTIONS:
+            raise ValueError("Unregistered audit action")
+        # Host must be an inventory alias selected by the caller, never raw input.
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO audit_events VALUES (?,?,?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()), actor_reference(subject), host, action, outcome,
+                 correlation_id, job_id, approval_id, int(time.time())),
+            )
+
+    def export_audit(self, *, limit: int = 1000, since: int = 0) -> list[dict]:
+        if not 1 <= limit <= 10000:
+            raise ValueError("Invalid audit export limit")
+        with self.transaction() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM audit_events WHERE created_at>=? ORDER BY created_at,id LIMIT ?",
+                (since, limit))]
+
+    def prune_audit(self, *, retention_days: int) -> int:
+        if not 1 <= retention_days <= 3650:
+            raise ValueError("Invalid audit retention")
+        with self.transaction() as conn:
+            return conn.execute("DELETE FROM audit_events WHERE created_at<?",
+                                (int(time.time()) - retention_days * 86400,)).rowcount
+
+    def backup(self, destination: Path) -> None:
+        target = destination.expanduser().absolute()
+        _private_directory(target.parent)
+        _private_file(target, exclusive=True)
+        source = None
+        dest = None
+        try:
+            source = self._connect()
+            dest = sqlite3.connect(target)
+            source.backup(dest)
+            if dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("Backup integrity failed")
+        except BaseException:
+            if dest is not None:
+                dest.close()
+                dest = None
+            target.unlink(missing_ok=True)
+            raise
+        finally:
+            if dest is not None:
+                dest.close()
+            if source is not None:
+                source.close()
