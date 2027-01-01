@@ -37,8 +37,25 @@ jobs:
       - name: Local gates and dependency/secret audit
         run: bash ci/check.sh
       - name: Build pinned MCPZ image (no push)
+        id: image-build
         run: docker build -t mcpz-ci:local .
+      - name: Isolated Ubuntu SSH and CLI smoke
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: bash ci/ssh-fixture/run.sh
+      - name: Typed target operations on a disposable Ubuntu target
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: bash ci/operations-fixture/run.sh
+      - name: MCP client flow over TLS with signed tokens
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: PYTHONPATH=src python ci/interop_smoke.py
+      - name: Docker helpers against the runner's engine (labelled resources only)
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: python ci/docker_integration.py
+      - name: Rollout rehearsal with the production Compose file
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: bash ci/rollout/rehearse.sh
       - name: Scan the built image (OS packages, Python libraries and secrets)
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.70.0
@@ -52,16 +69,6 @@ jobs:
           format: table
           cache: 'false'
           timeout: 10m
-      - name: Isolated Ubuntu SSH and CLI smoke
-        run: bash ci/ssh-fixture/run.sh
-      - name: Typed target operations on a disposable Ubuntu target
-        run: bash ci/operations-fixture/run.sh
-      - name: MCP client flow over TLS with signed tokens
-        run: PYTHONPATH=src python ci/interop_smoke.py
-      - name: Docker helpers against the runner's engine (labelled resources only)
-        run: python ci/docker_integration.py
-      - name: Rollout rehearsal with the production Compose file
-        run: bash ci/rollout/rehearse.sh
   release-gate:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest
