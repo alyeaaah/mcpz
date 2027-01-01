@@ -16,14 +16,19 @@ or subsequently authorized target:
   suitable for ForceCommand (e.g. /bin/sh). Do not grant root login.
 - Install the three reviewed Python scripts as root:root 0755 at
   /usr/local/libexec/mcpz/dispatch, /usr/local/libexec/mcpz/privileged,
-  and /usr/local/libexec/mcpz/read_logs.py, with root-owned non-writable
+  /usr/local/libexec/mcpz/read_logs.py, and
+  /usr/local/libexec/mcpz/system_inventory.py, with root-owned non-writable
   parent directories. Ubuntu needs Python 3,
   OpenSSL, sudo and systemd on the destination. Do not install the CI
   systemctl fixture stub on any real server.
+  For upgrades, install the inventory helper before the gateway release;
+  older target helpers reject the new fixed operation. Rollback by reverting
+  the gateway release and removing only the `system-inventory` sudoers entry
+  and dispatcher mapping; no database migration or target data change is used.
 - Install mcpz-agent.sudoers as root:root 0440 at
   /etc/sudoers.d/mcpz-agent; validate via visudo -cf /etc/sudoers.
   Exact allowed arguments are state, restart, key-state, key-enroll,
-  key-revoke and read-logs, all to this fixed helper, no shell or generic
+  key-revoke, read-logs and system-inventory, all to this fixed helper, no shell or generic
   commands. `read-logs` accepts only bounded JSON selectors and reads
   fixed log sources; it never accepts a path or unit name from the caller.
   Use a clean user without

@@ -390,6 +390,19 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Host health", error) from None
 
+    class SystemInventoryRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        host: str
+
+    @app.post("/api/v1/system-inventory", dependencies=[Depends(verify_authentication)])
+    async def system_inventory(request: SystemInventoryRequest):
+        try:
+            return service.system_inventory(request.host)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
+        except Exception as error:
+            raise _internal_server_error("System inventory", error) from None
+
     class ReadLogsRequest(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
         host: str

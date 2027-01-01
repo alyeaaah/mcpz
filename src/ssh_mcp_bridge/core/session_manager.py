@@ -20,7 +20,7 @@ from typing import Dict, List
 
 from ssh_mcp_bridge.core.ssh_session import OutcomeUnknown, SshSession, fingerprint, load_private_key
 from ssh_mcp_bridge.models.config import Config
-from ssh_mcp_bridge.models.policy import HealthArgs, LogArgs, Policy, PolicyDenied
+from ssh_mcp_bridge.models.policy import HealthArgs, InventoryArgs, LogArgs, Policy, PolicyDenied
 from ssh_mcp_bridge.storage.identity import current_subject
 from ssh_mcp_bridge.storage.keys import KeyStore
 from ssh_mcp_bridge.storage.redaction import redact
@@ -84,7 +84,7 @@ class SshSessionManager:
 
     def list_hosts(self) -> List[Dict[str, str]]:
         """List all configured hosts."""
-        return [{"name": host.name} for host in self.config.hosts]
+        return [{"name": name} for name in self.policy.visible_hosts(current_subject.get())]
 
     @contextmanager
     def _operation_slot(self, host):
@@ -139,6 +139,68 @@ class SshSessionManager:
                         "truncated": payload["truncated"]}
             except (ValueError, TypeError, json.JSONDecodeError):
                 raise PolicyDenied("Log source returned an invalid response") from None
+        if operation == "system.inventory":
+            if not isinstance(validated, InventoryArgs):
+                raise PolicyDenied("Operation denied by policy")
+            config = self.config.get_host(host)
+            if config is None or config.execution_mode != "exec":
+                raise PolicyDenied("Operation denied by policy")
+            with self._operation_slot(host):
+                result = self._get_or_create_session(host).execute_command("mcpz-inventory-v1", cancel=cancel)
+            if result.exit_status != 0 or result.truncated:
+                raise PolicyDenied("System inventory unavailable or response exceeded limits")
+            try:
+                payload = json.loads(result.output)
+                expected = {"timestamp", "system", "memory", "disk", "processes", "services", "errors"}
+                if not isinstance(payload, dict) or set(payload) != expected:
+                    raise ValueError
+                if type(payload["timestamp"]) is not int or payload["timestamp"] < 0:
+                    raise ValueError
+                if not isinstance(payload["system"], dict) or set(payload["system"]) != {
+                        "platform", "cpu_count", "load_average", "uptime_seconds", "uptime"}:
+                    raise ValueError
+                system = payload["system"]
+                if (system["platform"] is not None and (not isinstance(system["platform"], str) or len(system["platform"]) > 256)
+                        or system["uptime"] is not None and (not isinstance(system["uptime"], str) or len(system["uptime"]) > 256)
+                        or system["cpu_count"] is not None and (type(system["cpu_count"]) is not int or not 1 <= system["cpu_count"] <= 4096)
+                        or system["uptime_seconds"] is not None and (type(system["uptime_seconds"]) not in {int, float} or system["uptime_seconds"] < 0)
+                        or system["load_average"] is not None and (not isinstance(system["load_average"], list) or len(system["load_average"]) != 3
+                            or any(type(v) not in {int, float} or v < 0 for v in system["load_average"]))):
+                    raise ValueError
+                for section, fields in (("memory", {"total_bytes", "available_bytes", "swap_total_bytes", "swap_free_bytes"}),
+                                        ("disk", {"filesystem", "total_bytes", "used_bytes", "available_bytes", "mount"})):
+                    item = payload[section]
+                    if item is None:
+                        continue
+                    if not isinstance(item, dict) or set(item) != fields:
+                        raise ValueError
+                    for key, value in item.items():
+                        if key.endswith("_bytes") and value is not None and (type(value) is not int or value < 0):
+                            raise ValueError
+                        if key in {"filesystem", "mount"} and (not isinstance(value, str) or len(value) > 128):
+                            raise ValueError
+                if not isinstance(payload["processes"], list) or len(payload["processes"]) > 128:
+                    raise ValueError
+                for item in payload["processes"]:
+                    if (not isinstance(item, dict) or set(item) != {"pid", "name", "cpu_percent", "memory_percent"}
+                            or type(item["pid"]) is not int or item["pid"] < 0 or not isinstance(item["name"], str)
+                            or len(item["name"]) > 128 or type(item["cpu_percent"]) not in {int, float}
+                            or type(item["memory_percent"]) not in {int, float}):
+                        raise ValueError
+                if not isinstance(payload["services"], list) or len(payload["services"]) > 64:
+                    raise ValueError
+                for item in payload["services"]:
+                    if (not isinstance(item, dict) or set(item) != {"name", "load", "active", "sub"}
+                            or any(not isinstance(item[key], str) or len(item[key]) > limit
+                                   for key, limit in (("name", 160), ("load", 32), ("active", 32), ("sub", 32)))):
+                        raise ValueError
+                if not isinstance(payload["errors"], list) or len(payload["errors"]) > 5 or any(
+                        item not in {"system", "memory", "disk", "processes", "services", "output_truncated"}
+                        for item in payload["errors"]):
+                    raise ValueError
+                return {"host": host, "health": "degraded" if payload["errors"] else "healthy", **payload}
+            except (ValueError, TypeError, json.JSONDecodeError):
+                raise PolicyDenied("System inventory returned an invalid response") from None
         if operation != "host.health" or not isinstance(validated, HealthArgs):
             raise PolicyDenied("Operation denied by policy")
         config = self.config.get_host(host)

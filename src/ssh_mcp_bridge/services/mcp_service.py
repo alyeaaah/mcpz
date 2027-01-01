@@ -3,9 +3,11 @@
 import logging
 import functools
 import uuid
+import time
 from typing import Dict, List
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
+from ssh_mcp_bridge.core.ssh_session import SshConnectionError
 from ssh_mcp_bridge.models.policy import PolicyDenied
 from ssh_mcp_bridge.services.jobs import JobRunner
 from ssh_mcp_bridge.services.approvals import ApprovalService
@@ -72,6 +74,18 @@ class McpService:
     @audited
     def host_health(self, host: str, check: str = "ssh", idempotency_key: str | None = None) -> dict:
         return self.jobs.submit(host, "host.health", {"check": check}, idempotency_key)
+
+    @audited
+    def system_inventory(self, host: str) -> dict:
+        try:
+            return self.session_manager.execute_operation(host, "system.inventory", {})
+        except (SshConnectionError, TimeoutError):
+            # Keep transport errors generic and avoid leaking endpoint details.
+            if not self.session_manager.policy.permits(current_subject.get(), host, "system.inventory"):
+                raise PolicyDenied("Operation denied by policy") from None
+            return {"host": host, "health": "unreachable", "timestamp": int(time.time()),
+                    "system": None, "memory": None, "disk": None,
+                    "processes": None, "services": None, "errors": ["ssh_unreachable"]}
 
     @audited
     def read_logs(self, host: str, source: str, lines: int = 100,
