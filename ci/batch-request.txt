@@ -1,1 +1,1 @@
-Security foundation #2: initial isolated CI batch request.
+Security foundation #2: first batch after GitHub Actions enabled on fork.
