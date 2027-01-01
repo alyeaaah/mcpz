@@ -30,13 +30,22 @@ execution.
 | Operation | Risk | Arguments | State |
 | --- | --- | --- | --- |
 | host.health | read | check: ssh or uptime | Enabled for viewer/operator grant |
+| logs.read | read | source, lines (1–200), since (last 7 days), cursor | Enabled for viewer/operator grant; fixed service units and exact Nginx log files only |
 | service.restart | high | service: mcpz | Opt-in only with independent approval and constrained target helper |
 | key.enroll | high | key_id: UUID | Approved public key enrollment and fresh pinned SSH verification |
 | key.revoke | high | key_id, replacement_id: UUID | Approved revocation only after verified replacement and gateway switch |
 
 Health checks run one of two fixed non-interactive commands and return
-only job metadata and exit status; no arbitrary stdout, shell
-fragment, path, or model-controlled flag crosses the execution boundary.
+only job metadata and exit status. Log retrieval sends a bounded typed
+request to a fixed target helper; callers cannot provide a path, unit,
+shell fragment, or command flag. It reads only the MCPZ or Docker journal,
+or the exact Nginx access/error log file. Sensitive files such as auth,
+shadow, private key, and environment files are never selectable. Log
+messages are redacted before the response, marked untrusted, capped, and
+never persisted in SQLite. Journal pages are newest-first; use the returned
+`next_before_us` as `before_us` to continue to older journal entries. For
+Nginx files, pass `next_cursor` back as `cursor` to continue toward older
+lines. Both forms are bound to the selected source and reject traversal.
 Remote roles cannot escalate to privileged operations. A separate
 operator approval mechanism and independently constrained SSH account
 are required for write operations, and the job worker reauthorizes policy before running any queued operation. Dashboard does not yet exist; do not enable it through alternate raw APIs.

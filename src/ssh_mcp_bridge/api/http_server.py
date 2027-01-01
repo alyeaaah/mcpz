@@ -390,6 +390,25 @@ def create_http_server(
         except Exception as error:
             raise _internal_server_error("Host health", error) from None
 
+    class ReadLogsRequest(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        host: str
+        source: Literal["mcpz", "nginx_access", "nginx_error", "docker"]
+        lines: int = 100
+        since: int | None = None
+        before_us: int | None = None
+        cursor: str | None = None
+
+    @app.post("/api/v1/logs", dependencies=[Depends(verify_authentication)])
+    async def read_logs(request: ReadLogsRequest):
+        try:
+            return service.read_logs(request.host, request.source, request.lines,
+                                     request.since, request.before_us, request.cursor)
+        except PolicyDenied:
+            raise HTTPException(status_code=403, detail="Operation denied by policy") from None
+        except Exception as error:
+            raise _internal_server_error("Log retrieval", error) from None
+
     class PlanRequest(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
         host: str

@@ -12,11 +12,15 @@ RUN useradd --create-home --shell /bin/sh mcpz-agent && passwd -d mcpz-agent && 
     printf 'privileged-fixture\n' > /etc/mcpz/target-alias
 COPY deploy/target/dispatch.py /usr/local/libexec/mcpz/dispatch
 COPY deploy/target/privileged.py /usr/local/libexec/mcpz/privileged
+COPY deploy/target/read_logs.py /usr/local/libexec/mcpz/read_logs.py
 COPY deploy/target/mcpz-agent.sudoers /etc/sudoers.d/mcpz-agent
 COPY deploy/target/mcpz-agent.sshd /tmp/mcpz-agent-match
 COPY ci/ssh-fixture/systemctl-fixture /usr/bin/systemctl
 RUN chmod 0755 /usr/local/libexec/mcpz/* /usr/bin/systemctl && \
     chmod 0440 /etc/sudoers.d/mcpz-agent && visudo -cf /etc/sudoers && \
+    install -d -m 0755 /var/log/nginx && \
+    printf 'fixture access line\n' > /var/log/nginx/access.log && \
+    printf 'fixture error line\n' > /var/log/nginx/error.log && \
     cat /tmp/mcpz-agent-match >> /etc/ssh/sshd_config && rm /tmp/mcpz-agent-match
 COPY ci/ssh-fixture/start.sh /usr/local/bin/start-fixture
 ENTRYPOINT ["/bin/bash", "/usr/local/bin/start-fixture"]

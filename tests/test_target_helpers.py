@@ -1,5 +1,6 @@
 """Rootless tests of exact target dispatcher and signed-proof validation."""
 import importlib.util
+import io
 from pathlib import Path
 import time
 
@@ -28,6 +29,43 @@ def test_dispatch_exact_argv():
     module = load("dispatch")
     assert module.command_argv("mcpz-restart-v1") == [
         "/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "restart"]
+    assert module.command_argv("mcpz-log-v1") == [
+        "/usr/bin/sudo", "-n", "/usr/local/libexec/mcpz/privileged", "read-logs"]
+    with pytest.raises(ValueError):
+        module.command_argv("mcpz-log-v1; id")
+
+
+def test_log_helper_only_reads_fixed_paths_and_rejects_bad_requests(tmp_path, monkeypatch):
+    helper = load("read_logs")
+    monkeypatch.setattr(helper.time, "time", lambda: 10_000)
+    target = tmp_path / "access.log"
+    target.write_text("one\ntwo\nTOKEN=synthetic-value\n")
+    monkeypatch.setitem(helper.FILES, "nginx_access", target)
+    monkeypatch.setattr(helper.sys, "stdin", type("Input", (), {
+        "buffer": io.BytesIO(b'{"source":"nginx_access","lines":2,"since":1,"before_us":null,"cursor":null}')
+    })())
+    assert helper._request() == ("nginx_access", 2, 1, None, None)
+    monkeypatch.setattr(helper.sys, "stdin", type("Input", (), {
+        "buffer": io.BytesIO(b'{"source":"auth","lines":2,"since":1,"before_us":null,"cursor":null}')
+    })())
+    with pytest.raises(ValueError):
+        helper._request()
+    monkeypatch.setattr(helper.sys, "stdin", type("Input", (), {
+        "buffer": io.BytesIO(b'{"source":"nginx_access","lines":2,"since":1,"before_us":null,"cursor":null}')
+    })())
+    records, cursor, truncated = helper._file_records(target, 2, 1)
+    assert [r["message"] for r in records] == ["two", "TOKEN=synthetic-value"]
+    assert cursor == "f:4" and truncated
+    older, older_cursor, older_truncated = helper._file_records(target, 2, 1, cursor)
+    assert [r["message"] for r in older] == ["one"]
+    assert older_cursor is None and not older_truncated
+    bad = tmp_path / "secret.log"
+    bad.write_text("must not be read")
+    assert "auth" not in set(helper.FILES) | set(helper.JOURNALS)
+    link = tmp_path / "linked.log"
+    link.symlink_to(bad)
+    with pytest.raises(OSError):
+        helper._file_records(link, 2, 1)
 
 
 def test_real_signature_replay_and_stale_baseline(tmp_path, monkeypatch):

@@ -1,10 +1,11 @@
 """Closed operation catalog and subject/host authorization."""
 import os
+import time
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 
 class PolicyDenied(ValueError):
@@ -14,6 +15,31 @@ class PolicyDenied(ValueError):
 class HealthArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     check: Literal["ssh", "uptime"] = "ssh"
+
+
+class LogArgs(BaseModel):
+    """Bounded selector for one of the target's fixed log sources."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source: Literal["mcpz", "nginx_access", "nginx_error", "docker"]
+    lines: int = Field(default=100, ge=1, le=200)
+    since: int = Field(default_factory=lambda: int(time.time()) - 900, ge=0)
+    before_us: int | None = Field(default=None, ge=1)
+    cursor: str | None = Field(default=None, pattern=r"^f:[0-9]{1,20}$", max_length=22)
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        now = int(time.time())
+        if self.since > now or now - self.since > 7 * 86400:
+            raise ValueError("Log time window must be within the previous seven days")
+        if self.before_us is not None and not self.since * 1_000_000 <= self.before_us <= now * 1_000_000:
+            raise ValueError("Log cursor is outside the requested time window")
+        file_source = self.source in {"nginx_access", "nginx_error"}
+        if self.cursor is not None and not file_source:
+            raise ValueError("File cursor is invalid for this source")
+        if self.before_us is not None and file_source:
+            raise ValueError("Journal cursor is invalid for this source")
+        return self
 
 
 class RestartArgs(BaseModel):
@@ -40,6 +66,7 @@ class Operation:
 
 CATALOG = {
     "host.health": Operation("read", HealthArgs, frozenset({"viewer", "operator"}), True),
+    "logs.read": Operation("read", LogArgs, frozenset({"viewer", "operator"}), True),
     # Write dispatch still requires approval, target opt-in, signer and kill switch.
     "service.restart": Operation("high", RestartArgs, frozenset({"operator"}), True),
     "key.enroll": Operation("high", EnrollKeyArgs, frozenset({"operator"}), True),
@@ -95,6 +122,8 @@ class Policy:
         result = {"list_hosts"}
         if any(self.permits(subject, h.name, "host.health") for h in self.config.hosts):
             result.add("host_health")
+        if any(self.permits(subject, h.name, "logs.read") for h in self.config.hosts):
+            result.add("read_logs")
         if any(self.can_plan(subject, h.name, "service.restart") for h in self.config.hosts):
             result.add("plan_operation")
         if any(self.can_plan(subject, h.name, op) for h in self.config.hosts for op in ("key.enroll", "key.revoke")):
