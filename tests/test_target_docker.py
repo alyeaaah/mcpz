@@ -49,3 +49,25 @@ def test_foreign_resources_look_missing_and_inspect_hides_secrets(target, monkey
     item["Config"]["Labels"][docker.MANAGED] = "true"
     with pytest.raises(common.Denied, match="not managed"):
         docker.docker_inspect({"kind": "container", "name": "web"})
+
+
+def test_volume_is_kept_when_backup_fails(target, monkeypatch):
+    operations, common, docker = target
+    change = operations.ops_docker_change
+    item = {"Name": "data", "Driver": "local", "Options": None, "Labels": {docker.MANAGED: "true"}, "CreatedAt": "then",
+            "Mountpoint": "/var/lib/docker/volumes/data/_data"}
+    monkeypatch.setattr(change, "scoped", lambda kind, name: item)
+    monkeypatch.setattr(change, "users_of", lambda name: [])
+    monkeypatch.setattr(change, "measure", lambda path: 10)
+    monkeypatch.setattr(change, "run", lambda *a, **kw: common.Output(1, b"", b"", False))
+    monkeypatch.setattr(change, "mutate", lambda *a, **kw: pytest.fail("volume removed without a backup"))
+    args = {"action": "remove", "name": "data"}
+    digest = operations.build_plan("docker.volume", args)[1]
+    code, outcome = operations.apply("docker.volume", args, digest, "a" * 32)
+    assert code == 70 and "not removed" in outcome["reason"]
+    assert list((common.STATE / "volume-backups").iterdir()) == []
+    for change_item in ({"Options": {"type": "none", "o": "bind", "device": "/"}}, {"Mountpoint": "/etc"}):
+        with pytest.raises(common.Denied, match="plain local"):
+            change.mountpoint({**item, **change_item})
+    with pytest.raises(common.Denied, match="protected"):
+        operations.build_plan("docker.volume", {"action": "remove", "name": "keep"})

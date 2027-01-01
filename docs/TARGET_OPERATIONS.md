@@ -96,3 +96,24 @@ Commands, labels and host paths are omitted. Logs are limited to 200 lines,
 seven days and 16 KiB, redacted, and are untrusted data.
 
 `ci/docker_integration.py` checks these helpers against a real local engine.
+
+## Networks, volumes and cleanup (#21)
+
+- `docker.network`: create or remove one managed bridge network. Removal is
+  refused while any container, running or stopped, references it.
+- `docker.volume`: create or remove one managed local volume. Removal is refused
+  for names in `docker.protected_volumes`, volumes used by any container, volumes
+  with driver options, and volumes larger than `docker.max_backup_mb` (default
+  1024) or than half the free space. A root-only archive is written to
+  `/var/lib/mcpz-target/volume-backups/` and read back before removal. If the
+  backup fails, the volume stays. Archives are not pruned automatically; delete
+  them when no longer needed.
+- `docker.cleanup`: lists exact stopped containers, untagged unused images or
+  unused networks that MCPZ manages, then removes only those. Volumes are never
+  included and there is no system prune.
+
+Restore a volume as root, with its containers stopped:
+`docker volume create --label io.mcpz.managed=true NAME`, then
+`tar --numeric-owner --xattrs --acls -C /var/lib/docker/volumes/NAME/_data -xf ARCHIVE`.
+
+Compose-owned networks and volumes are changed only through their project.

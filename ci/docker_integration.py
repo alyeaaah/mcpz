@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "deploy" / "target"))
 import operations  # noqa: E402
 import ops_common as common  # noqa: E402
 import ops_docker as docker_ops  # noqa: E402
+import ops_docker_change as changes  # noqa: E402
 
 PREFIX = "mcpzit" + uuid.uuid4().hex[:8]
 BASE = "docker.io/library/python:3.12-slim@" + next(
@@ -100,7 +101,48 @@ def check_reads():
     print("docker reads: scoped inventory, redacted inspect, bounded logs and stats passed")
 
 
-SUITES = [check_reads]
+def check_resources():
+    """#21"""
+    net, vol, keep = (PREFIX + s for s in ("-net", "-vol", "-protected"))
+    apply("docker.network", action="create", name=net, internal=True)
+    plan_denied("docker.network", action="create", name=net, internal=True)
+    apply("docker.volume", action="create", name=vol)
+    cli("volume", "create", "--label", LABEL, keep)
+    cli("volume", "create", PREFIX + "-unowned")
+    cli("run", "-d", "--name", PREFIX + "-user", "--label", LABEL, "--network", net, "-v", f"{vol}:/data", BASE, "sleep", "300")
+    assert "connected" in plan_denied("docker.network", action="remove", name=net, internal=False)
+    cli("stop", "-t", "0", PREFIX + "-user")
+    assert "connected" in plan_denied("docker.network", action="remove", name=net, internal=False), "stopped container"
+    assert "used by" in plan_denied("docker.volume", action="remove", name=vol)
+    assert "protected" in plan_denied("docker.volume", action="remove", name=keep)
+    assert "not managed" in plan_denied("docker.volume", action="remove", name=PREFIX + "-unowned")
+    plan_denied("docker.network", action="remove", name="bridge", internal=False)
+    cli("rm", "-f", PREFIX + "-user")
+    # The engine may live in a VM, so its volume path is not readable here. Archive a stand-in directory.
+    data = common.STATE / "stand-in"
+    data.mkdir()
+    (data / "row").write_text("kept")
+    changes.mountpoint, changes.measure = lambda item: data, lambda path: 4
+    changes.TAR = shutil.which("tar")
+    original = changes.run
+    changes.run = lambda argv, **kw: original([a for a in argv if a not in {"--xattrs", "--acls"}], **kw)
+    _, outcome = apply("docker.volume", action="remove", name=vol)
+    assert b"kept" in Path(outcome["result"]["backup"]).read_bytes()
+    assert cli("volume", "ls", "-q", "--filter", f"name={vol}") == ""
+    cli("create", "--name", PREFIX + "-old", "--label", LABEL, BASE, "true")
+    cli("create", "--name", PREFIX + "-old-foreign", BASE, "true")
+    preview, outcome = apply("docker.cleanup", kind="container")
+    assert PREFIX + "-old" in [i["name"] for i in preview["remove"]]
+    assert PREFIX + "-web" not in [i["name"] for i in preview["remove"]]
+    apply("docker.cleanup", kind="network")
+    left = cli("ps", "-a", "--format", "{{.Names}}").split()
+    assert PREFIX + "-old" not in left and PREFIX + "-old-foreign" in left and PREFIX + "-web" in left
+    assert cli("network", "ls", "-q", "--filter", f"name={net}") == ""
+    assert {keep, PREFIX + "-unowned"} <= set(cli("volume", "ls", "-q").split())
+    print("docker resources: lifecycle, in-use/protected/unowned refusal, backup and exact cleanup passed")
+
+
+SUITES = [check_reads, check_resources]
 
 
 def cleanup():

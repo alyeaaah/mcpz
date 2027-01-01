@@ -69,6 +69,21 @@ class DockerLogsArgs(Args):
     since_minutes: int = Field(default=60, ge=1, le=10080)
 
 
+class DockerNetworkArgs(Args):
+    action: Literal["create", "remove"]
+    name: Resource
+    internal: bool = False
+
+
+class DockerVolumeArgs(Args):
+    action: Literal["create", "remove"]
+    name: Resource
+
+
+class DockerCleanupArgs(Args):
+    kind: Literal["container", "image", "network"]
+
+
 @dataclass(frozen=True)
 class TargetOperation:
     risk: Literal["read", "write", "high"]
@@ -100,6 +115,11 @@ TARGET_OPERATIONS: dict[str, TargetOperation] = {
         "read", DockerInspectArgs, "Inspect safe fields of one in-scope Docker resource; environment values are never returned."),
     "docker.stats": TargetOperation("read", DockerStatsArgs, "Sample resource usage of in-scope containers once."),
     "docker.logs": TargetOperation("read", DockerLogsArgs, "Read bounded recent logs of one in-scope container."),
+    "docker.network": TargetOperation("high", DockerNetworkArgs, "Plan creation or removal of one managed bridge network."),
+    "docker.volume": TargetOperation(
+        "high", DockerVolumeArgs, "Plan creation, or backup and permanent removal, of one managed unused volume.", 1000),
+    "docker.cleanup": TargetOperation(
+        "high", DockerCleanupArgs, "Plan removal of an exact list of unused managed containers, untagged images or networks.", 900),
 }
 
 
