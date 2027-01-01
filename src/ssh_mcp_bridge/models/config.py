@@ -1,7 +1,9 @@
 """Configuration models."""
 
+import base64
 import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -80,24 +82,52 @@ class ServerConfig:
             raise ValueError("rate_limit_per_minute must be greater than 0")
 
 
-@dataclass
+def valid_fingerprint(value: str) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", value):
+        return False
+    raw = base64.b64decode(value[7:] + "=", validate=True)
+    return len(raw) == 32 and base64.b64encode(raw).decode().rstrip("=") == value[7:]
+
+
+@dataclass(frozen=True)
 class HostConfig:
-    """SSH host configuration."""
+    """Versioned, operator-provided SSH inventory entry."""
 
     name: str
-    description: str = ""
-    host: str = ""
+    description: str = field(default="", repr=False)
+    host: str = field(default="", repr=False)
     port: int = 22
-    username: str = ""
-    password: Optional[str] = None
-    private_key_path: Optional[str] = None
-    execution_mode: str = "exec"  # "exec" or "shell"
+    username: str = field(default="", repr=False)
+    private_key_path: str = field(default="", repr=False)
+    host_key_fingerprint: str = field(default="", repr=False)
+    execution_mode: str = "exec"
     disable_pager: bool = True
 
     def __post_init__(self):
-        """Expand private key path if provided."""
-        if self.private_key_path:
-            self.private_key_path = os.path.expanduser(self.private_key_path)
+        if not isinstance(self.name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", self.name):
+            raise ValueError("Invalid host alias")
+        if not isinstance(self.host, str) or not self.host or len(self.host) > 253:
+            raise ValueError("Invalid inventory destination")
+        try:
+            ipaddress.ip_address(self.host)
+        except ValueError:
+            if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                       for label in self.host.rstrip(".").split(".")):
+                raise ValueError("Invalid inventory destination") from None
+        if type(self.port) is not int or not 1 <= self.port <= 65535:
+            raise ValueError("Invalid inventory port")
+        if not isinstance(self.username, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]{0,63}", self.username):
+            raise ValueError("Invalid inventory username")
+        if not isinstance(self.private_key_path, str) or not self.private_key_path:
+            raise ValueError("Private key path required")
+        path = Path(self.private_key_path).expanduser()
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError("Private key path must be absolute")
+        object.__setattr__(self, "private_key_path", str(path))
+        if not valid_fingerprint(self.host_key_fingerprint):
+            raise ValueError("Valid independently verified SHA256 host key fingerprint required")
+        if self.execution_mode not in {"exec", "shell"} or type(self.disable_pager) is not bool:
+            raise ValueError("Invalid execution settings")
 
 
 @dataclass
@@ -133,6 +163,14 @@ class Config:
     session: SessionConfig = field(default_factory=SessionConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
 
+    def __post_init__(self):
+        names = [host.name for host in self.hosts]
+        keys = [Path(host.private_key_path).resolve() for host in self.hosts]
+        if len(set(names)) != len(names):
+            raise ValueError("Duplicate host alias")
+        if len(set(keys)) != len(keys):
+            raise ValueError("Each host must have a distinct private key path")
+
     def get_host(self, name: str) -> Optional[HostConfig]:
         """Get host configuration by name."""
         for host in self.hosts:
@@ -141,13 +179,34 @@ class Config:
         return None
 
 
+class InventoryLoader(yaml.SafeLoader):
+    """Reject ambiguous duplicate keys before config validation."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in seen:
+                raise ValueError("Duplicate YAML key")
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_config(config_path: Path) -> Config:
     """Load configuration from YAML file."""
     if not config_path.exists():
         raise FileNotFoundError(f"Configuration file not found: {config_path}")
 
     with open(config_path, "r") as f:
-        data = yaml.safe_load(f)
+        data = yaml.load(f, Loader=InventoryLoader)
+    if not isinstance(data, dict):
+        raise ValueError("Configuration must be a mapping")
+    inventory = data.get("hosts", [])
+    if not isinstance(inventory, list):
+        raise ValueError("Inventory hosts must be a list")
+    version = data.get("inventory_version", 1 if not inventory else None)
+    if type(version) is not int or version != 1:
+        raise ValueError("inventory_version: 1 is required")
 
     # Parse server config with backward compatibility
     server_data = data.get("server", {})
@@ -177,7 +236,9 @@ def load_config(config_path: Path) -> Config:
 
     # Parse hosts
     hosts = []
-    for host_data in data.get("hosts", []):
+    for host_data in inventory:
+        if not isinstance(host_data, dict) or not set(host_data) <= set(HostConfig.__dataclass_fields__):
+            raise ValueError("Invalid inventory entry or unsupported fields")
         hosts.append(HostConfig(**host_data))
 
     # Parse session config with backward compatibility

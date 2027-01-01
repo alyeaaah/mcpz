@@ -381,7 +381,7 @@ def test_anonymous_http_is_rejected_even_with_legacy_opt_in():
 
 
 def test_http_rejects_shared_shell_sessions_by_default():
-    app_config = Config(hosts=[HostConfig(name="shell-host", execution_mode="shell")])
+    app_config = Config(hosts=[HostConfig(name="shell-host", host="fixture.invalid", username="fixture", private_key_path="/tmp/shell-key", host_key_fingerprint="SHA256:" + "A" * 43, execution_mode="shell")])
     server_config = ServerConfig(auth_mode="api_key", api_key="test-secret")  # pragma: allowlist secret (synthetic test fixture)
 
     with pytest.raises(ValueError, match="shared shell sessions"):
@@ -389,7 +389,7 @@ def test_http_rejects_shared_shell_sessions_by_default():
 
 
 def test_explicit_single_principal_shell_opt_in_is_rejected():
-    app_config = Config(hosts=[HostConfig(name="shell-host", execution_mode="shell")])
+    app_config = Config(hosts=[HostConfig(name="shell-host", host="fixture.invalid", username="fixture", private_key_path="/tmp/shell-key", host_key_fingerprint="SHA256:" + "A" * 43, execution_mode="shell")])
     with pytest.raises(ValueError, match="shared shell sessions"):
         create_http_server(FakeService(app_config), ServerConfig(auth_mode="api_key",
             api_key="test-secret", allow_shared_shell_sessions=True))  # pragma: allowlist secret

@@ -128,7 +128,7 @@ def test_sftp_stat_list_download_and_upload_round_trip(tmp_path, monkeypatch):
     sftp = FakeSftp()
     manager = SshSessionManager(
         Config(
-            hosts=[HostConfig(name="remote")],
+            hosts=[HostConfig(name="remote", host="fixture.invalid", username="fixture", private_key_path="/tmp/remote-key", host_key_fingerprint="SHA256:" + "A" * 43)],
             security=SecurityConfig(
                 allowed_local_paths=[str(tmp_path)],
                 allowed_remote_write_paths=["/uploads"],
@@ -183,7 +183,7 @@ def test_sftp_transfer_refuses_implicit_overwrite(tmp_path, monkeypatch):
     sftp.files["/uploads/existing.txt"] = b"existing"
     manager = SshSessionManager(
         Config(
-            hosts=[HostConfig(name="remote")],
+            hosts=[HostConfig(name="remote", host="fixture.invalid", username="fixture", private_key_path="/tmp/remote-key", host_key_fingerprint="SHA256:" + "A" * 43)],
             security=SecurityConfig(
                 allowed_local_paths=[str(tmp_path)],
                 allowed_remote_write_paths=["/uploads"],

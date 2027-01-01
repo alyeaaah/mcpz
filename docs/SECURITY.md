@@ -1,5 +1,8 @@
 # Security Best Practices
 
+> MCPZ staging security migration: legacy upstream inventory samples below are not accepted as written. Follow [version 1 SSH inventory](SSH_INVENTORY.md) instead (dedicated keys, independently verified pins, no passwords). Remote HTTP requires OIDC; see [remote auth](REMOTE_AUTH.md).
+
+
 > MCPZ security update: for supported remote transport, see [Remote authentication](REMOTE_AUTH.md). Inherited API-key remote and anonymous/shared-shell examples are not supported.
 
 
