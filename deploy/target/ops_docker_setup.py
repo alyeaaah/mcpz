@@ -16,6 +16,7 @@ OFFICIAL_FINGERPRINT = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"  # pragma: all
 SOURCE = Path("/etc/apt/sources.list.d/mcpz-docker.sources")
 KEYRING = Path("/etc/apt/keyrings/mcpz-docker.asc")
 OS_RELEASE = Path("/etc/os-release")
+DOCKER_BINARY = Path("/usr/bin/docker")
 SOURCE_ONLY = ["-o", f"Dir::Etc::sourcelist={SOURCE}", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0",
                "-o", "APT::Update::Error-Mode=any"]
 
@@ -79,7 +80,7 @@ def plan(args):
             raise Denied("docker is installed but its service is not active")
         return {**preview, "no_changes": True}, None
     present = [name for name in CONFLICTS if name in installed]
-    if any(current.values()) or present or Path("/usr/bin/docker").exists():
+    if any(current.values()) or present or DOCKER_BINARY.exists():
         # An upgrade restarts the daemon and every workload on it.
         raise Denied("a container runtime already exists; it is preserved and must be changed manually")
     key = signing_key(fingerprint)

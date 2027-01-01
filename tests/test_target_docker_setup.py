@@ -17,6 +17,7 @@ def target(monkeypatch, tmp_path):
     for name in ("SOURCE", "KEYRING"):
         monkeypatch.setattr(setup, name, root / "state" / name)
     monkeypatch.setattr(setup, "OS_RELEASE", root / "os-release")
+    monkeypatch.setattr(setup, "DOCKER_BINARY", root / "docker")
     monkeypatch.setattr(setup, "CONFIG", root / "etc")
     (root / "etc" / "docker-archive-keyring.asc").write_text("synthetic")
     (root / "etc" / "docker-archive-keyring.asc").chmod(0o644)
@@ -48,6 +49,10 @@ def test_wrong_key_conflicts_and_policy_are_refused(target, monkeypatch, tmp_pat
         with pytest.raises(common.Denied, match="already exists"):
             operations.build_plan("docker.install", {})
     fake(monkeypatch, target)
+    setup.DOCKER_BINARY.touch()
+    with pytest.raises(common.Denied, match="already exists"):
+        operations.build_plan("docker.install", {})
+    setup.DOCKER_BINARY.unlink()
     for engine in ({"versions": {"docker-ce": "1"}}, {"versions": VERSIONS, "repository": "http://mirror.example.invalid"},
                    {"versions": VERSIONS, "fingerprint": "A" * 40}, {"versions": {**VERSIONS, "docker-ce": "1 --force"}}):
         write_policy(root, {"docker_engine": engine})
