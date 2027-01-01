@@ -10,6 +10,8 @@ from typing import List, Optional
 
 import yaml
 
+from ssh_mcp_bridge.models.policy import Grant
+
 
 @dataclass
 class OAuthConfig:
@@ -161,6 +163,7 @@ class Config:
 
     server: ServerConfig = field(default_factory=ServerConfig)
     hosts: List[HostConfig] = field(default_factory=list)
+    grants: List[Grant] = field(default_factory=list)
     session: SessionConfig = field(default_factory=SessionConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
 
@@ -171,6 +174,11 @@ class Config:
             raise ValueError("Duplicate host alias")
         if len(set(keys)) != len(keys):
             raise ValueError("Each host must have a distinct private key path")
+        if any(grant.host not in names for grant in self.grants):
+            raise ValueError("Grant references unknown host")
+        grant_pairs = [(grant.subject, grant.host) for grant in self.grants]
+        if len(set(grant_pairs)) != len(grant_pairs):
+            raise ValueError("Duplicate subject/host grant")
 
     def get_host(self, name: str) -> Optional[HostConfig]:
         """Get host configuration by name."""
@@ -266,4 +274,8 @@ def load_config(config_path: Path) -> Config:
     # Parse logging config (not used but might be in config)
     # Just ignore it for now
 
-    return Config(server=server, hosts=hosts, session=session, security=security)
+    grant_data = data.get("grants", [])
+    if not isinstance(grant_data, list):
+        raise ValueError("Grants must be a list")
+    grants = [Grant(**entry) for entry in grant_data]
+    return Config(server=server, hosts=hosts, grants=grants, session=session, security=security)

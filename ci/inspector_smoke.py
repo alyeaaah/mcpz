@@ -25,6 +25,9 @@ from ssh_mcp_bridge.models.config import Config, OAuthConfig, ServerConfig
 class SyntheticService:
     session_manager = SimpleNamespace(config=Config())
 
+    def visible_tools(self, subject):
+        return {"list_hosts"}
+
     def list_hosts(self):
         return []
 

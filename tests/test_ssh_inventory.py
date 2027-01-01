@@ -23,7 +23,7 @@ def test_alias_discovery_and_unknown_alias(monkeypatch):
         host(name="three", private_key_path="/private/three")]))
     assert manager.list_hosts() == [{"name": "one"}, {"name": "two"}, {"name": "three"}]
     monkeypatch.setattr(SshSession, "connect", lambda self: pytest.fail("Unexpected SSH"))
-    with pytest.raises(ValueError, match="Unknown host alias"):
+    with pytest.raises(ValueError, match="Raw commands are disabled"):
         manager.execute_command("fixture.invalid", "test")
 
 

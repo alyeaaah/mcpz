@@ -39,6 +39,7 @@ inventory_version: 1
 # Empty until an operator enrolls a target with a dedicated key and verified pin.
 # See docs/SSH_INVENTORY.md.
 hosts: []
+grants: []  # No operations until an operator explicitly grants access.
 
 # Session management
 session:
