@@ -3,13 +3,14 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ssh-mcp-bridge"
+name = "mcpz"
 version = "2.2.0"
-description = "FastMCP-based SSH Bridge for Model Context Protocol"
+description = "MCPZ - centralized VPS management over SSH via MCP"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [
+    {name = "MCPZ contributors"},
     {name = "SSH MCP Bridge Team"}
 ]
 classifiers = [
@@ -36,7 +37,13 @@ dependencies = [
     "httpx>=0.25.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/alyeaaah/mcpz"
+Repository = "https://github.com/alyeaaah/mcpz"
+Upstream = "https://github.com/shashikanth-gs/mcp-ssh-bridge"
+
 [project.scripts]
+mcpz = "ssh_mcp_bridge.app:main"
 ssh-mcp-bridge = "ssh_mcp_bridge.app:main"
 
 [tool.setuptools.packages.find]

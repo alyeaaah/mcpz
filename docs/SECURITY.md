@@ -1,5 +1,7 @@
 # Security Best Practices
 
+> **Inherited upstream reference (v2.2.0).** This guide describes SSH MCP Bridge, not a hardened MCPZ release. Do not run its deployment commands against production or pull upstream images as MCPZ. Start with the [MCPZ README](../README.md) and [foundation notes](MCPZ_FOUNDATION.md).
+
 Comprehensive security guide for SSH MCP Bridge deployment.
 
 ## Security Model

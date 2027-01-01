@@ -1,1 +1,1 @@
-"""Tests for SSH MCP Bridge."""
+"""Tests for MCPZ."""

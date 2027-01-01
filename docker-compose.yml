@@ -1,10 +1,10 @@
 services:
-  ssh-mcp-bridge:
+  mcpz:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ssh-mcp-bridge:latest
-    container_name: ssh-mcp-bridge
+    image: mcpz:latest
+    container_name: mcpz
     restart: unless-stopped
 
     # Load environment variables from .env file
@@ -27,12 +27,12 @@ services:
     # Mount configuration and SSH keys
     volumes:
       - ./config.yaml:/app/config.yaml:ro
-      - ~/.ssh:/home/mcpuser/.ssh:ro
+      - ./runtime/ssh:/home/mcpuser/.ssh:ro
       - ./logs:/app/logs
 
     # HTTP mode
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     command: ["--http", "config.yaml"]
 
     # STDIO mode (default) - commented out for HTTP mode
@@ -66,8 +66,8 @@ services:
 
     # Networks
     networks:
-      - ssh-mcp-network
+      - mcpz-network
 
 networks:
-  ssh-mcp-network:
+  mcpz-network:
     driver: bridge

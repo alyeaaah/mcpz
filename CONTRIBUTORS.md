@@ -2,7 +2,9 @@
 
 Thank you to everyone who has contributed to SSH MCP Bridge!
 
-## Core Contributors
+MCPZ is a fork of SSH MCP Bridge. Original contributors are credited below.
+
+## Upstream Core Contributors
 
 ### Shashi Kanth G S
 - **Role**: Creator and Lead Developer

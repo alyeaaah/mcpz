@@ -39,7 +39,7 @@ def _visible_errors(func):
 
 def create_mcp_server(
     service: McpService,
-    name: str = "SSH Bridge",
+    name: str = "MCPZ",
     auth=None,
     *,
     mask_error_details: bool = False,

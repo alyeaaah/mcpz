@@ -1,3 +1,7 @@
+ARCHIVED UPSTREAM PROJECT SUMMARY (SSH MCP Bridge)
+Historical material only; not the MCPZ release or deployment checklist.
+See README.md and docs/MCPZ_FOUNDATION.md for the current project.
+
 SSH MCP BRIDGE - OPEN SOURCE RELEASE SUMMARY
 =============================================
 

@@ -42,7 +42,7 @@ class Application:
 
     def initialize(self):
         """Initialize all components."""
-        logger.info("Initializing SSH MCP Bridge")
+        logger.info("Initializing MCPZ")
 
         # Initialize session manager
         self.session_manager = SshSessionManager(self.config)
@@ -54,7 +54,7 @@ class Application:
         logger.info("Service layer initialized")
 
         # Initialize MCP server
-        self.mcp_server = create_mcp_server(self.service, "SSH Bridge")
+        self.mcp_server = create_mcp_server(self.service, "MCPZ")
 
         # Initialize HTTP server if enabled
         if self.config.server.enable_http:
@@ -116,7 +116,7 @@ class Application:
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
-        description="SSH MCP Bridge - Enterprise SSH gateway for AI assistants",
+        description="MCPZ - Centralized VPS management over SSH",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -177,7 +177,7 @@ Environment Variables:
 
     # Handle --version flag
     if args.version:
-        print(f"SSH MCP Bridge version:                    {VERSION}")
+        print(f"MCPZ version:                              {VERSION}")
         print(f"FastMCP version:                           {fastmcp.__version__}")
         try:
             print(f"MCP version:                               {package_version('mcp')}")
@@ -199,7 +199,7 @@ def main():
     setup_logging(level=log_level, log_file=args.log_file)
 
     logger.info("=" * 60)
-    logger.info(f"SSH MCP Bridge v{VERSION} - Enterprise Edition")
+    logger.info(f"MCPZ v{VERSION}")
     logger.info(f"FastMCP v{fastmcp.__version__}")
     logger.info("=" * 60)
 

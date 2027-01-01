@@ -84,3 +84,15 @@ def test_shutdown_stops_session_manager():
     app.shutdown()
 
     assert called == ["stopped"]
+
+
+def test_mcpz_cli_version_brand(monkeypatch, capsys):
+    monkeypatch.setattr(app_module.sys, "argv", ["mcpz", "--version"])
+
+    with pytest.raises(SystemExit) as error:
+        app_module.parse_args()
+
+    assert error.value.code == 0
+    output = capsys.readouterr().out
+    assert "MCPZ version:" in output
+    assert app_module.VERSION in output

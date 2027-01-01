@@ -140,7 +140,7 @@ def create_fastmcp_auth(server_config: ServerConfig):
                 authorization_servers=[oauth.issuer],
                 base_url=oauth.base_url,
                 scopes_supported=oauth.required_scopes or None,
-                resource_name="SSH MCP Bridge",
+                resource_name="MCPZ",
             )
         else:
             from fastmcp.server.auth.providers.auth0 import Auth0Provider
@@ -235,7 +235,7 @@ def create_http_server(
 
     mcp_server = create_mcp_server(
         service,
-        "SSH Bridge",
+        "MCPZ",
         auth=fastmcp_auth,
         mask_error_details=True,
         rate_limit_per_minute=server_config.rate_limit_per_minute,
@@ -252,8 +252,8 @@ def create_http_server(
     # FastMCP's lifespan initializes the Streamable HTTP task group. The parent
     # ASGI app must own it when the FastMCP app is mounted.
     app = FastAPI(
-        title="SSH MCP Bridge API",
-        description="HTTP API for SSH MCP Bridge",
+        title="MCPZ API",
+        description="HTTP API for MCPZ",
         version="2.2.0",
         docs_url="/docs",
         redoc_url="/redoc",
@@ -320,7 +320,7 @@ def create_http_server(
         """Health check endpoint."""
         return {
             "status": "healthy",
-            "service": "ssh-mcp-bridge",
+            "service": "mcpz",
             "version": "2.2.0",
             "auth_enabled": fastmcp_auth is not None,
         }
