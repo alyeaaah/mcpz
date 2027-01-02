@@ -22,7 +22,13 @@ Validate each issue locally and review its PR. Run full CI and security scans on
 
 ## MVP stabilization
 
-Integrate the release candidate through an explicitly reviewed PR from `feat/mvp-completion` to `staging`. Run full regression and the OS/library image scan before merge; revalidate the exact merged staging commit. Keep real infrastructure access disabled. #25–#27 remain open for real provider/client interoperability, remaining isolated release checks, and owner-approved rollout.
+Integrate the release candidate through an explicitly reviewed PR from `feat/mvp-completion` to `staging`. Run full regression and the OS/library image scan before merge; revalidate the exact merged staging commit. Keep real infrastructure access disabled. PR #44 integrated the validated
+candidate; the exact staging batch and release gate are recorded in
+[release evidence](RELEASE_EVIDENCE.md). #25–#27 remain open for real
+provider/client interoperability, final acceptance and owner-approved rollout.
+The disposable CI rehearsal and scan pass do not authorize a real deployment.
+Use the [client UAT checklist](CLIENT_COMPATIBILITY.md#owner-led-uat-sign-off-refs-25)
+and [rollout acceptance record](DEPLOYMENT.md#owner-rollout-acceptance-record-refs-27).
 
 ## Definition of done for each issue
 Implementation and error handling, typed schema and docs, automated positive and negative tests, isolated fixture evidence as relevant, no committed secret, code review, dependency gates completed. Tests must verify denied operations do not reach SSH or privileged helper. PR links issue and records test output, known caveats and rollback where applicable. Do not count a stub or mock-only feature as release acceptance.
