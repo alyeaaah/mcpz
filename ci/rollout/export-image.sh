@@ -4,12 +4,11 @@ set -euo pipefail
 umask 077
 image=${1:?image tag}; expected_id=${2:?expected image ID}; revision=${3:?expected git SHA}
 recipient=${4:?public certificate}; fingerprint=${5:?expected certificate fingerprint}; out=${6:?new private directory}
-[[ "$expected_id" =~ ^sha256:[a-f0-9]{64}$ && "$revision" =~ ^[a-f0-9]{40}$ ]]
-test "$(docker image inspect "$image" --format '{{.Id}}')" = "$expected_id"
-test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$revision"
-openssl x509 -in "$recipient" -noout -checkend 0 >/dev/null
-test "$(openssl x509 -in "$recipient" -noout -fingerprint -sha256 | cut -d= -f2)" = "$fingerprint"
-mkdir -m 0700 "$out"
+bash "$(dirname "$0")/verify-image.sh" "$image" "$expected_id" "$revision"
+openssl x509 -in "$recipient" -noout -checkend 0 >/dev/null 2>&1 || { echo "Recipient certificate unreadable or expired" >&2; exit 1; }
+actual_fingerprint=$(openssl x509 -in "$recipient" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2) || { echo "Recipient certificate fingerprint unavailable" >&2; exit 1; }
+[[ "$actual_fingerprint" == "$fingerprint" ]] || { echo "Recipient certificate fingerprint mismatch" >&2; exit 1; }
+mkdir -m 0700 "$out" 2>/dev/null || { echo "Could not create new private export directory" >&2; exit 1; }
 trap 'rm -f "$out/image.tar.gz.cms" "$out/manifest.txt" "$out/sha256.txt"' ERR
 # pipefail ensures neither a partial Docker export nor failed compression can be uploaded.
 # No plaintext tar or encryption secret is written to disk.

@@ -22,11 +22,16 @@ on the disposable CI runner rather than adding build load to a shared host.
 
 The reviewed one-time staging batch can export the same already-tested,
 Trivy-scanned image without a registry or plaintext artifact. It is restricted to
-the first push attempt from the reviewed predecessor. The committed recipient
+the first push attempt from the reviewed predecessor. The final owner-authorized
+batch is limited to that single attempt; no rerun or fresh marker is authorized
+by this runbook. The committed recipient
 certificate is public; its matching one-time private key is generated separately
 and must never be committed, uploaded or printed. The export writes only an
 RSA-OAEP/AES-256-GCM CMS-encrypted gzip stream, metadata and SHA-256 checksums;
 artifact retention is one day. Never use an expired or mismatched certificate.
+The operations fixture must reuse the recorded immutable CI image ID; the scan,
+private probe, and export verify the tag and OCI revision. A mismatched ID or
+label means stop before artifact creation.
 
 Before transfer, verify the exact successful batch, main release gate, identical
 validated staging/main trees, image revision label, image ID and ciphertext

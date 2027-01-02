@@ -20,7 +20,7 @@ require explicit owner-led acceptance. No deployment or publication has occurred
 | Unit and policy tests | 404 passed on Linux, Python 3.12 | `python -m pytest` |
 | Lint, types, known-vulnerable Python packages, secrets | Clean | `ci/check.sh` runs them together |
 | SSH trust, least privilege, file replacement, key rotation | Wrong and unknown host keys, replay, shell, SFTP and forwarding refused | `bash ci/ssh-fixture/run.sh` |
-| Packages, Docker install, Nginx, certificates, Git | Real tools on a disposable Ubuntu container | `bash ci/operations-fixture/run.sh` |
+| Packages, Docker install, Nginx, certificates, Git | Real tools on a disposable Ubuntu container | `bash ci/operations-fixture/run.sh --build-local` |
 | End to end | Client → plan → dashboard approval → SSH → live site changed | same, suite `e2e` |
 | Attacks end to end | Approval replay, wrong role or host, injection, metadata address, raw SSH | same, suite `e2e` |
 | Docker and Compose | Lifecycle, failed health rollback, volume-safe removal on a real engine | `PYTHONPATH=src python ci/docker_integration.py` |
@@ -82,9 +82,9 @@ only changes release evidence and test/CI assertions, not runtime code.
 | --- | --- |
 | Authn/authz, CSRF, actor/host and raw-command boundary | `ci/check.sh`: HTTP, MCP, approvals, dashboard, policy and gateway tests; deny forged tokens, approvals and unauthorized operations before execution |
 | Replay, concurrent approval, key trust and SSH/SFTP injection | `ci/check.sh`: approvals, SSH inventory, target helpers, file transfer policy; `ci/ssh-fixture/run.sh`: actual disposable Ubuntu SSH, signed privileged helpers, key rotation and replay denial |
-| Compose/command injection, SSRF, log and secret leakage | `ci/check.sh`: typed operations, Compose, Nginx, Git, logs and redaction; `ci/operations-fixture/run.sh`: actual SSH helper and end-to-end negative cases |
+| Compose/command injection, SSRF, log and secret leakage | `ci/check.sh`: typed operations, Compose, Nginx, Git, logs and redaction; `ci/operations-fixture/run.sh --build-local`: actual SSH helper and end-to-end negative cases |
 | Recovery, state retention, backup/restore, kill switch and rollback | `ci/check.sh`: jobs, approvals, security state and operations support; `ci/docker_integration.py` and `ci/rollout/rehearse.sh`: real disposable Docker backup and rollback, restored state, broken-release refusal |
-| Resource limits and bounded load | `ci/rollout/rehearse.sh`: live engine inspect confirms memory+swap cap 512 MiB, 1 CPU, 128 pids and 10 MiB × 3 log rotation; idle ≤256 MiB, loaded ≤384 MiB, no OOM/restart; `ci/operations-fixture/run.sh`: 48 concurrent reads, report served/refused and measured peak; quota/retention tests assert bounded local state |
+| Resource limits and bounded load | `ci/rollout/rehearse.sh`: live engine inspect confirms memory+swap cap 512 MiB, 1 CPU, 128 pids and 10 MiB × 3 log rotation; idle ≤256 MiB, loaded ≤384 MiB, no OOM/restart; `ci/operations-fixture/run.sh --build-local`: 48 concurrent reads, report served/refused and measured peak; quota/retention tests assert bounded local state |
 | E2E, image and high/critical security scan | `Tests / batch-validation`: exact staging SHA, pinned dependency installation, build local image without publishing, isolated Ubuntu SSH/operation fixtures, MCP client flow, actual Docker helpers, Compose rehearsal, Trivy v0.70.0 non-ignoring HIGH/CRITICAL OS/library and secret scan; every step must succeed |
 
 The disk retention check includes the configured and actual Docker log rotation
