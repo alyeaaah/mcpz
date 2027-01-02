@@ -20,6 +20,9 @@ def test_compose_stays_private_and_limited():
     assert service["security_opt"] == ["no-new-privileges:true"] and "privileged" not in service
     assert service["mem_limit"] == service["memswap_limit"] == "512m" and service["pull_policy"] == "never"
     assert service["healthcheck"]["test"][-1] == "ready" and not service["user"].startswith("0")
+    assert service["cpus"] == 1.0 and service["pids_limit"] == 128
+    assert service["logging"] == {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}}
+    assert service["tmpfs"] == ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
     mounts = service["volumes"]
     assert not any("docker.sock" in m for m in mounts)
     assert all(m.endswith(":ro") for m in mounts if "config.yaml" in m or "runtime/ssh" in m)
