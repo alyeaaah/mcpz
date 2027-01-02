@@ -1,1 +1,1 @@
-MVP stabilization: full regression, image scan and staging validation
+2027-01-02: release acceptance evidence, viewer boundary, rollout and security batch (Refs #25 #26 #27)
