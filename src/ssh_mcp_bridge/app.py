@@ -18,11 +18,13 @@ from ssh_mcp_bridge.core.session_manager import SshSessionManager
 from ssh_mcp_bridge.models.config import Config, load_config
 from ssh_mcp_bridge.services.mcp_service import McpService
 from ssh_mcp_bridge.utils.logging import setup_logging
+from ssh_mcp_bridge.version import __version__
+from ssh_mcp_bridge.storage.state import StateStore
 
 logger = logging.getLogger(__name__)
 
 # Version info
-VERSION = "2.2.0"
+VERSION = __version__
 
 
 class Application:
@@ -50,7 +52,7 @@ class Application:
         logger.info(f"Session manager started with {len(self.config.hosts)} hosts")
 
         # Initialize service layer
-        self.service = McpService(self.session_manager)
+        self.service = McpService(self.session_manager, StateStore(Path(self.config.security.state_path)))
         logger.info("Service layer initialized")
 
         # Initialize MCP server
@@ -97,6 +99,8 @@ class Application:
             host=self.config.server.host,
             port=self.config.server.port,
             log_level=self.config.server.log_level.lower(),
+            proxy_headers=True,
+            forwarded_allow_ips=",".join(self.config.server.trusted_proxy_ips),
         )
 
     def _run_stdio(self):
@@ -108,6 +112,8 @@ class Application:
     def shutdown(self):
         """Shutdown the application gracefully."""
         logger.info("Shutting down application")
+        if self.service and isinstance(self.service, McpService):
+            self.service.jobs.stop()
         if self.session_manager:
             self.session_manager.stop()
         logger.info("Application shutdown complete")
@@ -231,15 +237,17 @@ def main():
         app.initialize()
 
         logger.info("Starting application")
-        app.run()
+        try:
+            app.run()
+        finally:
+            # Also after SIGTERM: finish or mark running jobs and release the worker lock.
+            app.shutdown()
 
     except KeyboardInterrupt:
         logger.info("Received shutdown signal")
-        if "app" in locals():
-            app.shutdown()
         sys.exit(0)
     except Exception as e:
-        logger.error(f"Fatal error: {e}", exc_info=True)
+        logger.error("Fatal error (%s)", type(e).__name__)
         sys.exit(1)
 
 

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "packages": ["nginx", "nginx-common", "certbot", "htop"],
+  "services": ["nginx.service", "docker.service"],
+  "nginx": {
+    "domains": ["app.example.com", "*.apps.example.com"],
+    "upstreams": ["127.0.0.1:8000-8999"]
+  },
+  "tls": {
+    "ca": "staging",
+    "public_addresses": ["192.0.2.10"]
+  },
+  "repositories": {
+    "app": {
+      "url": "git@github.com:example/app.git",
+      "branches": ["main"],
+      "known_hosts": ["github.com ssh-ed25519 REPLACE_WITH_VERIFIED_HOST_KEY"]
+    }
+  },
+  "docker_engine": {
+    "versions": {
+      "containerd.io": "REVIEWED-VERSION",
+      "docker-buildx-plugin": "REVIEWED-VERSION",
+      "docker-ce": "REVIEWED-VERSION",
+      "docker-ce-cli": "REVIEWED-VERSION",
+      "docker-compose-plugin": "REVIEWED-VERSION"
+    }
+  },
+  "docker": {
+    "registries": ["docker.io/library/nginx"],
+    "ports": [[8000, 8999]],
+    "protected_volumes": ["app_database"]
+  },
+  "projects": {
+    "app": {
+      "repository": "app",
+      "environment_file": "/etc/mcpz/env/app.env"
+    }
+  }
+}

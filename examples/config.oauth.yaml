@@ -12,6 +12,9 @@ server:
   allowed_hosts:
     - "ssh-mcp-bridge.yourdomain.com"
   
+  # Set exact operator-managed reverse proxy IPs (never wildcard).
+  trusted_proxy_ips: ["127.0.0.1", "::1"]
+
   # OAuth/OIDC configuration
   oauth:
     enabled: true
@@ -32,33 +35,11 @@ server:
   log_level: "INFO"
 
 # SSH hosts
-hosts:
-  - name: production-web
-    description: "Production web server with Nginx and SSL"
-    host: "prod-web.internal"
-    port: 22
-    username: "deploy"
-    private_key_path: "~/.ssh/prod_web_key"
-    execution_mode: "exec"
-    disable_pager: true
-
-  - name: staging-web
-    description: "Staging web server for testing"
-    host: "staging-web.internal"
-    port: 22
-    username: "deploy"
-    private_key_path: "~/.ssh/staging_web_key"
-    execution_mode: "exec"
-    disable_pager: true
-
-  - name: production-db
-    description: "Production PostgreSQL database"
-    host: "prod-db.internal"
-    port: 22
-    username: "dbadmin"
-    private_key_path: "~/.ssh/prod_db_key"
-    execution_mode: "exec"
-    disable_pager: true
+inventory_version: 1
+# Empty until an operator enrolls a target with a dedicated key and verified pin.
+# See docs/SSH_INVENTORY.md.
+hosts: []
+grants: []  # No operations until an operator explicitly grants access.
 
 # Session management
 session:

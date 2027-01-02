@@ -23,6 +23,7 @@ def test_host_config_creation():
         host="example.com",
         username="testuser",
         private_key_path="~/.ssh/id_rsa",
+        host_key_fingerprint="SHA256:" + "A" * 43,
     )
     assert host.name == "test-host"
     assert host.description == "Test server"
@@ -40,18 +41,21 @@ def test_session_config_defaults():
 def test_load_config():
     """Test loading configuration from YAML."""
     config_yaml = """
+inventory_version: 1
 hosts:
   - name: server1
     description: "Test server 1"
     host: "example1.com"
     username: "user1"
     private_key_path: "~/.ssh/id_rsa"
+    host_key_fingerprint: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
     execution_mode: "shell"
   - name: server2
     description: "Test server 2"
     host: "example2.com"
     username: "user2"
-    password: "secret"
+    private_key_path: "~/.ssh/second_key"
+    host_key_fingerprint: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 
 session:
   idle_timeout: 60
@@ -114,6 +118,8 @@ def test_security_config_rejects_invalid_size_limit():
     """Test file-transfer size limit validation."""
     with pytest.raises(ValueError, match="max_file_transfer_mb"):
         SecurityConfig(max_file_transfer_mb=0)
+    with pytest.raises(ValueError, match="max_file_transfer_mb"):
+        SecurityConfig(max_file_transfer_mb=101)
 
 
 def test_server_config_reads_auth_environment_and_legacy_alias(monkeypatch):
@@ -124,7 +130,7 @@ def test_server_config_reads_auth_environment_and_legacy_alias(monkeypatch):
     server = ServerConfig()
 
     assert server.auth_mode == "oidc"
-    assert server.api_key == "environment-key"
+    assert server.api_key == "environment-key"  # pragma: allowlist secret (synthetic example or test fixture)
     assert server.oauth.enabled is True
 
 

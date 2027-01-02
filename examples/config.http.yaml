@@ -9,8 +9,8 @@ server:
   enable_http: true         # Enable Streamable HTTP transport
   enable_stdio: false       # Disable STDIO mode
 
-  # Set API_KEY in the environment; do not store it in this file.
-  auth_mode: api_key
+  # Configure OIDC through environment variables; no credentials in this file.
+  auth_mode: oidc
   allowed_hosts:
     - "mcp.example.com"
   
@@ -22,51 +22,11 @@ server:
   log_level: "INFO"
 
 # SSH host definitions
-hosts:
-  - name: reverse-proxy
-    description: "Nginx reverse proxy with SSL termination"
-    host: "10.0.1.10"
-    port: 22
-    username: "proxy-admin"
-    private_key_path: "~/.ssh/proxy_key"
-    execution_mode: "exec"
-    disable_pager: true
-
-  - name: k8s-cluster
-    description: "Kubernetes cluster master node"
-    host: "10.0.1.20"
-    port: 22
-    username: "k8s-admin"
-    private_key_path: "~/.ssh/k8s_key"
-    execution_mode: "exec"
-    disable_pager: true
-
-  - name: database-primary
-    description: "PostgreSQL primary database"
-    host: "10.0.1.30"
-    port: 22
-    username: "postgres"
-    private_key_path: "~/.ssh/db_key"
-    execution_mode: "exec"
-    disable_pager: true
-
-  - name: cache-server
-    description: "Redis caching layer"
-    host: "10.0.1.40"
-    port: 22
-    username: "redis-admin"
-    private_key_path: "~/.ssh/cache_key"
-    execution_mode: "exec"
-    disable_pager: true
-
-  - name: message-queue
-    description: "RabbitMQ message broker"
-    host: "10.0.1.50"
-    port: 22
-    username: "mq-admin"
-    private_key_path: "~/.ssh/mq_key"
-    execution_mode: "exec"
-    disable_pager: true
+inventory_version: 1
+# Empty until an operator enrolls a target with a dedicated key and verified pin.
+# See docs/SSH_INVENTORY.md.
+hosts: []
+grants: []  # No operations until an operator explicitly grants access.
 
 # Session management
 session:

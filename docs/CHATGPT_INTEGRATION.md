@@ -1,5 +1,13 @@
 # ChatGPT Integration Guide
 
+> **Current status:** ChatGPT has not been tested with MCPZ. See [client compatibility](CLIENT_COMPATIBILITY.md) for tested clients and setup steps.
+
+> MCPZ staging security migration: legacy upstream inventory samples below are not accepted as written. Follow [version 1 SSH inventory](SSH_INVENTORY.md) instead (dedicated keys, independently verified pins, no passwords). Remote HTTP requires OIDC; see [remote auth](REMOTE_AUTH.md).
+
+
+> MCPZ security update: for supported remote transport, see [Remote authentication](REMOTE_AUTH.md). Inherited API-key remote and anonymous/shared-shell examples are not supported.
+
+
 > **Inherited upstream reference (v2.2.0).** This guide describes SSH MCP Bridge, not a hardened MCPZ release. Do not run its deployment commands against production or pull upstream images as MCPZ. Start with the [MCPZ README](../README.md) and [foundation notes](MCPZ_FOUNDATION.md).
 
 Complete guide for integrating SSH MCP Bridge with ChatGPT using OAuth 2.0 authentication.

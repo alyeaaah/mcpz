@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcpz"
-version = "2.2.0"
+dynamic = ["version"]
 description = "MCPZ - centralized VPS management over SSH via MCP"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,8 +24,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "fastmcp==4.0.1",
-    "mcp==2.1.1",
+    "fastmcp==4.1.2",
+    "mcp==2.2.0",
     "pyyaml>=6.0",
     "paramiko>=3.0.0",
     "fastapi>=0.141.1",
@@ -44,7 +44,11 @@ Upstream = "https://github.com/shashikanth-gs/mcp-ssh-bridge"
 
 [project.scripts]
 mcpz = "ssh_mcp_bridge.app:main"
+mcpz-admin = "ssh_mcp_bridge.admin:main"
 ssh-mcp-bridge = "ssh_mcp_bridge.app:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "ssh_mcp_bridge.version.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

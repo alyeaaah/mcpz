@@ -1,17 +1,32 @@
 """SSH session management."""
 
+import base64
+import hashlib
+import hmac
 import logging
-import re
+import os
+import stat
 import socket
 import time
-import uuid
+import threading
 from typing import Optional
 
 import paramiko
 
+from ssh_mcp_bridge.models.config import valid_fingerprint
 from ssh_mcp_bridge.models.results import CommandResult
 
 logger = logging.getLogger(__name__)
+
+
+class ExecutionCancelled(RuntimeError):
+    """Cancellation confirmed before sending the exec request."""
+
+
+class OutcomeUnknown(RuntimeError):
+    """Remote execution may have begun; never replay automatically."""
+
+    summary: dict | None = None
 
 
 class SshConnectionError(Exception):
@@ -19,7 +34,6 @@ class SshConnectionError(Exception):
 
     def __init__(self, host_name: str, original_error: Exception):
         self.host_name = host_name
-        self.original_error = original_error
         self.message = self._create_friendly_message(original_error)
         super().__init__(self.message)
 
@@ -38,26 +52,43 @@ class SshConnectionError(Exception):
         if isinstance(error, paramiko.AuthenticationException):
             return f"Connection to '{self.host_name}' failed: Authentication failed"
         if isinstance(error, paramiko.SSHException):
-            return f"Connection to '{self.host_name}' failed: SSH protocol error - {error_str}"
+            return f"Connection to '{self.host_name}' failed: SSH trust or protocol error"
 
-        return f"Connection to '{self.host_name}' failed: {error_str}"
+        return f"Connection to '{self.host_name}' failed"
 
 
-# Environment variables to disable pagers
-PAGER_DISABLE_ENV = {
-    "PAGER": "cat",
-    "SYSTEMD_PAGER": "",
-    "GIT_PAGER": "cat",
-    "LESS": "-F -X -R",
-    "MANPAGER": "cat",
-    "BAT_PAGER": "",
-}
+def fingerprint(key: paramiko.PKey) -> str:
+    return "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
 
-PAGER_COMMANDS = {
-    "journalctl": "--no-pager",
-    "systemctl": "--no-pager",
-    "git": "--no-pager",
-}
+
+class PinnedHostKeyPolicy(paramiko.MissingHostKeyPolicy):
+    """Check exact pre-enrolled key before any SSH authentication."""
+
+    def __init__(self, expected: str):
+        if not valid_fingerprint(expected):
+            raise ValueError("Missing or invalid host key pin")
+        self.expected = expected
+
+    def missing_host_key(self, client, hostname, key):
+        if not hmac.compare_digest(fingerprint(key), self.expected):
+            raise paramiko.SSHException("Host key verification failed")
+
+
+def load_private_key(path: str) -> paramiko.PKey:
+    # No symlink, shared filesystem identity, device, FIFO or permissive mode.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "r") as handle:
+        info = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
+                or info.st_uid != os.geteuid() or info.st_nlink != 1):
+            raise ValueError("Insecure private key file")
+        for key_type in (paramiko.Ed25519Key, paramiko.RSAKey):
+            handle.seek(0)
+            try:
+                return key_type.from_private_key(handle)
+            except paramiko.SSHException:
+                continue
+        raise ValueError("Unsupported private key")
 
 
 class SshSession:
@@ -74,265 +105,137 @@ class SshSession:
 
     def connect(self):
         """Establish SSH connection."""
+        if self.execution_mode != "exec":
+            raise ValueError("Shared shell disabled")
         if self.connected:
             return
 
-        logger.info(f"Connecting to {self.host_config.name} ({self.host_config.host})")
-
-        self.client = paramiko.SSHClient()
-        self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-
-        connect_kwargs = {
-            "hostname": self.host_config.host,
-            "port": self.host_config.port,
-            "username": self.host_config.username,
-            "timeout": 60,
-            "banner_timeout": 60,
-            "auth_timeout": 60,
-            "look_for_keys": False,
-            "allow_agent": False,
-        }
-
-        if self.host_config.private_key_path:
-            try:
-                pkey = paramiko.RSAKey.from_private_key_file(self.host_config.private_key_path)
-                connect_kwargs["pkey"] = pkey
-            except Exception:
-                try:
-                    pkey = paramiko.Ed25519Key.from_private_key_file(
-                        self.host_config.private_key_path
-                    )
-                    connect_kwargs["pkey"] = pkey
-                except Exception as e:
-                    raise SshConnectionError(self.host_config.name, e)
-        elif self.host_config.password:
-            connect_kwargs["password"] = self.host_config.password
-
+        logger.info("Connecting to alias %s", self.host_config.name)
+        client = paramiko.SSHClient()
         try:
-            self.client.connect(**connect_kwargs)
-        except Exception as e:
-            logger.info(f"SSH connection failed to {self.host_config.name}: {str(e)}")
-            raise SshConnectionError(self.host_config.name, e)
-
-        if self.execution_mode == "shell":
-            self.shell_channel = self.client.invoke_shell(width=120, height=40)
-            self.shell_channel.settimeout(1.0)
-            time.sleep(1.0)
-
-            # Drain initial output
-            attempts = 0
-            while attempts < 10:
-                if self.shell_channel.recv_ready():
-                    try:
-                        self.shell_channel.recv(65535)
-                        time.sleep(0.1)
-                    except socket.timeout:
-                        break
-                else:
-                    break
-                attempts += 1
-
-            # Disable echo
-            self.shell_channel.send("stty -echo\n")
-            time.sleep(0.3)
-            while self.shell_channel.recv_ready():
-                self.shell_channel.recv(65535)
-                time.sleep(0.05)
+            client.set_missing_host_key_policy(PinnedHostKeyPolicy(self.host_config.host_key_fingerprint))
+            pkey = load_private_key(self.host_config.private_key_path)
+            client.connect(
+                hostname=self.host_config.host, port=self.host_config.port,
+                username=self.host_config.username, timeout=5, banner_timeout=5,
+                auth_timeout=5, look_for_keys=False, allow_agent=False, pkey=pkey,
+            )
+        except Exception as error:
+            client.close()
+            logger.warning("SSH connection failed for alias %s (%s)",
+                           self.host_config.name, type(error).__name__)
+            raise SshConnectionError(self.host_config.name, error) from None
+        self.client = client
 
         self.connected = True
         self.last_access = time.time()
         logger.info(f"Connected to {self.host_config.name}")
 
-    def execute_command(self, command: str) -> CommandResult:
-        """Execute command on SSH session."""
+    def execute_command(self, command: str, *, cancel=None, timeout: float = 20, input_data: bytes | None = None) -> CommandResult:
+        """Bounded noninteractive execution; no raw channel exposed to callers."""
+        if self.execution_mode != "exec":
+            raise ValueError("Shared shell disabled")
+        # File staging is a fixed, digest-bound binary stream; all other typed
+        # helpers accept only small bounded requests.
+        input_limit = 100 * 1024 * 1024 + 512 if command == "mcpz-file-stage-v1" else 16 * 1024
+        if input_data is not None and len(input_data) > input_limit:
+            raise ValueError("Input limit exceeded")
+        if cancel is not None and cancel.is_set():
+            raise ExecutionCancelled("Execution cancelled before dispatch")
         if not self.connected:
             self.connect()
-
         self.last_access = time.time()
-
         try:
-            if self.execution_mode == "exec":
-                return self._execute_exec_mode(command)
-            else:
-                return self._execute_shell_mode(command)
+            return self._execute_exec_mode(command, cancel=cancel, timeout=timeout, input_data=input_data)
         except Exception as error:
-            logger.error(
-                "Command execution failed on %s (%s)",
-                self.host_config.name,
-                type(error).__name__,
-            )
+            logger.warning("Execution failed on alias %s (%s)", self.host_config.name, type(error).__name__)
             self.close()
             raise
 
-    def open_sftp(self) -> paramiko.SFTPClient:
-        """Open an SFTP client on the current SSH connection."""
-        if not self.connected:
-            self.connect()
-        if not self.client:
-            raise RuntimeError("SSH client not available")
-        self.last_access = time.time()
-        return self.client.open_sftp()
-
     def _preprocess_command(self, command: str) -> str:
-        """Preprocess command to disable pagers."""
-        if not self.disable_pager:
-            return command
+        # Typed commands must reach the forced-command dispatcher verbatim.
+        return command
 
-        command_parts = command.strip().split()
-        if command_parts:
-            base_cmd = command_parts[0]
-            if base_cmd in PAGER_COMMANDS:
-                pager_flag = PAGER_COMMANDS[base_cmd]
-                if pager_flag and pager_flag not in command:
-                    command = f"{base_cmd} {pager_flag} {' '.join(command_parts[1:])}"
+    def _execute_exec_mode(self, command: str, *, cancel=None, timeout: float = 20, input_data: bytes | None = None) -> CommandResult:
+        """Interleave both SSH streams; retain at most 32 KiB each."""
+        deadline = time.monotonic() + timeout
+        if self.client is None:
+            raise RuntimeError("SSH client not available")
+        transport = self.client.get_transport()
+        if transport is None or not transport.is_active():
+            raise OutcomeUnknown("SSH connection lost")
+        channel = transport.open_session(timeout=min(timeout, 5))
+        channel.settimeout(0.2)
+        request_done = threading.Event()
+        request_errors: list[Exception] = []
 
-        env_prefix = " ".join([f"{k}='{v}'" for k, v in PAGER_DISABLE_ENV.items()])
-        return f"export {env_prefix}; {command}"
-
-    def _execute_exec_mode(self, command: str) -> CommandResult:
-        """Execute command in exec mode (stateless)."""
-        processed_command = self._preprocess_command(command)
-        logger.debug("Executing command on %s (length=%d)", self.host_config.name, len(command))
-
-        start_time = time.time()
-        stdin, stdout, stderr = self.client.exec_command(processed_command, timeout=60)
-
-        stdout_data = stdout.read().decode("utf-8", errors="replace")
-        stderr_data = stderr.read().decode("utf-8", errors="replace")
-        exit_status = stdout.channel.recv_exit_status()
-        execution_time = time.time() - start_time
-
-        output = stdout_data
-        if stderr_data:
-            output += "\n" + stderr_data
-
-        success = exit_status == 0
-        status_icon = "✓" if success else "✗"
-        logger.info(
-            "[%s] %s command completed with exit status %d (%.2fs)",
-            self.host_config.name,
-            status_icon,
-            exit_status,
-            execution_time,
-        )
-
-        return CommandResult(
-            host=self.host_config.name,
-            output=output.strip(),
-            success=success,
-            exit_status=exit_status,
-        )
-
-    def _execute_shell_mode(self, command: str) -> CommandResult:
-        """Execute command in shell mode (stateful)."""
-        if not self.shell_channel:
-            raise RuntimeError("Shell channel not available")
-
-        logger.debug("Executing command on %s (length=%d)", self.host_config.name, len(command))
-        start_time = time.time()
-
-        start_marker = f"__START_{uuid.uuid4().hex}__"
-        end_marker = f"__END_{uuid.uuid4().hex}__"
-
-        # Clear buffer
-        while self.shell_channel.recv_ready():
-            self.shell_channel.recv(65535)
-            time.sleep(0.05)
-
-        processed_command = self._preprocess_command(command)
-        full_command = (
-            f"printf '%s\\n' '{start_marker}'\n"
-            f"{processed_command}\n"
-            "__ssh_mcp_exit_status=$?\n"
-            f"printf '\\n%s:%s\\n' '{end_marker}' \"$__ssh_mcp_exit_status\"\n"
-            "unset __ssh_mcp_exit_status\n"
-        )
-        self.shell_channel.send(full_command)
-
-        # Collect output
-        output = ""
-        timeout = 60
-        consecutive_empty_reads = 0
-        max_empty_reads = 20
-        end_marker_pattern = re.compile(rf"{re.escape(end_marker)}:(\d+)")
-
-        while True:
-            if time.time() - start_time > timeout:
-                raise TimeoutError(f"Command timed out after {timeout} seconds")
-
+        def request_exec():
             try:
-                if self.shell_channel.recv_ready():
-                    chunk = self.shell_channel.recv(4096).decode("utf-8", errors="replace")
-                    if chunk:
-                        output += chunk
-                        consecutive_empty_reads = 0
-                        if end_marker_pattern.search(output):
-                            break
-                    else:
-                        consecutive_empty_reads += 1
-                else:
-                    consecutive_empty_reads += 1
+                channel.exec_command(self._preprocess_command(command))
+                if input_data is not None:
+                    channel.sendall(input_data)
+                channel.shutdown_write()
+            except Exception as error:
+                request_errors.append(error)
+            finally:
+                request_done.set()
 
-                if consecutive_empty_reads >= max_empty_reads and end_marker_pattern.search(output):
+        # Paramiko's exec-request acknowledgement wait is not bounded by
+        # channel.settimeout. Closing the channel releases a stalled request.
+        worker = threading.Thread(target=request_exec, daemon=True)
+        stdout, stderr = bytearray(), bytearray()
+        truncated = False
+        total = 0
+
+        def check_deadline():
+            if cancel is not None and cancel.is_set():
+                raise OutcomeUnknown("Execution cancelled; remote outcome unknown")
+            if time.monotonic() >= deadline:
+                raise OutcomeUnknown("Execution timed out; remote outcome unknown")
+
+        try:
+            if cancel is not None and cancel.is_set():
+                raise ExecutionCancelled("Execution cancelled before dispatch")
+            check_deadline()
+            worker.start()
+            while not request_done.wait(0.02):
+                check_deadline()
+            if request_errors:
+                raise OutcomeUnknown("SSH execution acknowledgement failed")
+            while True:
+                check_deadline()
+                progress = False
+                for ready, receive, buffer in ((channel.recv_ready, channel.recv, stdout),
+                                                (channel.recv_stderr_ready, channel.recv_stderr, stderr)):
+                    if ready():
+                        data = receive(32768)
+                        total += len(data)
+                        remaining = 32768 - len(buffer)
+                        buffer.extend(data[:remaining])
+                        truncated |= len(data) > remaining
+                        progress = True
+                if total > 4 * 1024 * 1024:
+                    raise OutcomeUnknown("Remote stream limit exceeded")
+                if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
+                    status = channel.recv_exit_status()
+                    if status < 0:
+                        raise OutcomeUnknown("Missing remote exit status")
                     break
-
-                time.sleep(0.1)
-            except socket.timeout:
-                consecutive_empty_reads += 1
-                if consecutive_empty_reads >= max_empty_reads and end_marker_pattern.search(output):
-                    break
-
-        status_match = end_marker_pattern.search(output)
-        if not status_match:
-            raise RuntimeError("Shell command completed without an exit-status marker")
-        exit_status = int(status_match.group(1))
-
-        # Extract content between markers.
-        if start_marker in output:
-            start_idx = output.find(start_marker) + len(start_marker)
-            output = output[start_idx : status_match.start()]
-        else:
-            output = output[: status_match.start()]
-
-        # Clean up output
-        lines = output.split("\n")
-        cleaned_lines = []
-        for line in lines:
-            if not cleaned_lines and not line.strip():
-                continue
-            if command.strip() in line and len(cleaned_lines) == 0:
-                continue
-            if start_marker in line or end_marker in line:
-                continue
-            cleaned_lines.append(line)
-
-        while cleaned_lines and not cleaned_lines[-1].strip():
-            cleaned_lines.pop()
-
-        output = "\n".join(cleaned_lines)
-        execution_time = time.time() - start_time
-        success = exit_status == 0
-        status_icon = "✓" if success else "✗"
-
-        logger.info(
-            "[%s] %s command completed with exit status %d (%.2fs)",
-            self.host_config.name,
-            status_icon,
-            exit_status,
-            execution_time,
-        )
-
-        return CommandResult(
-            host=self.host_config.name,
-            output=output,
-            success=success,
-            exit_status=exit_status,
-        )
-
-    def get_working_directory(self) -> str:
-        """Get current working directory."""
-        result = self.execute_command("pwd")
-        return result.output.strip()
+                if not transport.is_active():
+                    raise OutcomeUnknown("SSH connection lost; remote outcome unknown")
+                if not progress:
+                    time.sleep(0.01)
+            output = stdout.decode("utf-8", errors="replace")
+            if stderr:
+                output += "\n" + stderr.decode("utf-8", errors="replace")
+            return CommandResult(host=self.host_config.name, output=output.strip(),
+                                 success=status == 0, exit_status=status, truncated=truncated)
+        except (OutcomeUnknown, ExecutionCancelled):
+            raise
+        except Exception:
+            raise OutcomeUnknown("Remote outcome unknown") from None
+        finally:
+            channel.close()
 
     def close(self):
         """Close SSH connection."""

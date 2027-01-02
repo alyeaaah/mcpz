@@ -1,5 +1,7 @@
 # Docker Deployment Guide
 
+> **Use [the MCPZ deployment runbook](DEPLOYMENT.md) instead.** The text below is kept for upstream history.
+
 > **Inherited upstream reference (v2.2.0).** This guide describes SSH MCP Bridge, not a hardened MCPZ release. Do not run its deployment commands against production or pull upstream images as MCPZ. Start with the [MCPZ README](../README.md) and [foundation notes](MCPZ_FOUNDATION.md).
 
 Complete guide for deploying SSH MCP Bridge using Docker.
@@ -28,7 +30,7 @@ The official Docker image is available at:
 
 ### Image Details
 
-- **Base Image**: python:3.12-slim
+- **Base Image**: Ubuntu 24.04 (pinned multi-platform digest), Python 3.12; signed APT security updates at build time, hash-pinned Python wheels
 - **User**: Non-root user `mcpuser` (UID 1000)
 - **Working Directory**: `/app`
 - **Exposed Port**: 8080

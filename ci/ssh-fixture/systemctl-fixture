@@ -1,0 +1,17 @@
+#!/bin/sh
+# Synthetic fixture only: no real systemd or workload.
+set -eu
+state=/var/lib/mcpz-target/fixture-counter
+case "$*" in
+  'list-units --type=service --all --no-legend --no-pager --plain')
+    printf 'mcpz-managed.service loaded active running MCPZ synthetic fixture\n'
+    ;;
+  'show --no-pager --property=LoadState,ActiveState,SubState,InvocationID,FragmentPath,DropInPaths mcpz-managed.service')
+    printf 'LoadState=loaded\nActiveState=active\nSubState=running\nInvocationID=%032x\nFragmentPath=/etc/systemd/system/mcpz-managed.service\nDropInPaths=\n' "$(cat "$state")"
+    ;;
+  'restart --no-ask-password mcpz-managed.service')
+    current=$(cat "$state")
+    printf '%s\n' "$((current+1))" > "$state"
+    ;;
+  *) exit 64 ;;
+esac

@@ -6,13 +6,11 @@ server:
   enable_http: false
   log_level: "INFO"
 
-hosts:
-  - name: my-server
-    description: "My SSH server"
-    host: "example.com"
-    username: "user"
-    private_key_path: "~/.ssh/id_rsa"
-    execution_mode: "shell"
+inventory_version: 1
+# Empty until an operator enrolls a target with a dedicated key and verified pin.
+# See docs/SSH_INVENTORY.md.
+hosts: []
+grants: []  # No operations until an operator explicitly grants access.
 
 session:
   idle_timeout: 30

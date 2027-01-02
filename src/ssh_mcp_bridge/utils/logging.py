@@ -1,9 +1,17 @@
 """Logging configuration."""
 
 import logging
+from logging.handlers import RotatingFileHandler
 import sys
 from pathlib import Path
 from typing import Optional
+
+from ssh_mcp_bridge.storage.redaction import redact
+
+
+class RedactingFormatter(logging.Formatter):
+    def format(self, record):
+        return redact(super().format(record))
 
 
 def setup_logging(
@@ -21,12 +29,15 @@ def setup_logging(
     if format_string is None:
         format_string = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
-    handlers = [logging.StreamHandler(sys.stderr)]
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
 
     if log_file:
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_file)
+        file_handler = RotatingFileHandler(log_file, maxBytes=1_048_576, backupCount=3)
         handlers.append(file_handler)
+
+    for handler in handlers:
+        handler.setFormatter(RedactingFormatter(format_string))
 
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),

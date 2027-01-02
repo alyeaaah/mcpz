@@ -1,13 +1,20 @@
 """Tests for file-transfer safety policy."""
 
 import stat
+import json
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from ssh_mcp_bridge.core.session_manager import SshSessionManager
-from ssh_mcp_bridge.models.config import Config, HostConfig, SecurityConfig
+from ssh_mcp_bridge.models.config import Config, SecurityConfig
+from ssh_mcp_bridge.models.config import HostConfig
+from ssh_mcp_bridge.models.policy import Grant, PolicyDenied
+from ssh_mcp_bridge.storage.identity import current_subject
+from ssh_mcp_bridge.services.mcp_service import McpService
+from ssh_mcp_bridge.storage.state import StateStore
 
 
 class FakeSftp:
@@ -119,87 +126,104 @@ def test_sha256_file(tmp_path):
     manager = SshSessionManager(Config())
 
     assert (
-        manager._sha256_file(Path(path)) == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e730"
+        manager._sha256_file(Path(path)) == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e730"  # pragma: allowlist secret (synthetic example or test fixture)
         "43362938b9824"
     )
 
 
-def test_sftp_stat_list_download_and_upload_round_trip(tmp_path, monkeypatch):
-    sftp = FakeSftp()
-    manager = SshSessionManager(
-        Config(
-            hosts=[HostConfig(name="remote")],
-            security=SecurityConfig(
-                allowed_local_paths=[str(tmp_path)],
-                allowed_remote_write_paths=["/uploads"],
-                max_file_transfer_mb=1,
-            ),
-        )
-    )
-    monkeypatch.setattr(
-        manager,
-        "_get_or_create_session",
-        lambda host: FakeSftpSession(sftp),
-    )
-
-    metadata = manager.stat_remote_path("remote", "/remote/source.txt")
-    listing = manager.list_remote_directory("remote", "/remote", limit=10)
-    download_path = tmp_path / "downloaded.txt"
-    downloaded = manager.download_file("remote", "/remote/source.txt", str(download_path))
-    upload_path = tmp_path / "upload.txt"
-    upload_path.write_bytes(b"uploaded")
-    uploaded = manager.upload_file("remote", str(upload_path), "/uploads/upload.txt")
-
-    assert metadata == {
-        "host": "remote",
-        "path": "/remote/source.txt",
-        "type": "file",
-        "size": 5,
-        "mode": "0o640",
-        "mtime": 2,
-        "success": True,
-    }
-    assert listing["entries"] == [
-        {
-            "name": "source.txt",
-            "path": "/remote/source.txt",
-            "type": "file",
-            "size": 5,
-            "mode": "0o640",
-            "mtime": 2,
-        }
-    ]
-    assert download_path.read_bytes() == b"hello"
-    assert downloaded["bytes"] == 5
-    assert downloaded["sha256"] == manager._sha256_file(download_path)
-    assert sftp.files["/uploads/upload.txt"] == b"uploaded"
-    assert uploaded["bytes"] == 8
-    assert uploaded["sha256"] == manager._sha256_file(upload_path)
-    assert sftp.closed == 4
+@pytest.mark.parametrize("method,args", [
+    ("stat_remote_path", ("remote", "/remote/source.txt")),
+    ("list_remote_directory", ("remote", "/remote", 10)),
+    ("download_file", ("remote", "/remote/source.txt", "/tmp/dest")),
+    ("upload_file", ("remote", "/tmp/source", "/uploads/file")),
+])
+def test_raw_sftp_denied_before_session(method, args, monkeypatch):
+    manager = SshSessionManager(Config())
+    monkeypatch.setattr(manager, "_get_or_create_session", lambda *a: pytest.fail("SSH bypass"))
+    with pytest.raises(ValueError, match="Raw SFTP is disabled"):
+        getattr(manager, method)(*args)
 
 
-def test_sftp_transfer_refuses_implicit_overwrite(tmp_path, monkeypatch):
-    sftp = FakeSftp()
-    sftp.files["/uploads/existing.txt"] = b"existing"
-    manager = SshSessionManager(
-        Config(
-            hosts=[HostConfig(name="remote")],
-            security=SecurityConfig(
-                allowed_local_paths=[str(tmp_path)],
-                allowed_remote_write_paths=["/uploads"],
-            ),
-        )
-    )
-    monkeypatch.setattr(
-        manager,
-        "_get_or_create_session",
-        lambda host: FakeSftpSession(sftp),
-    )
-    existing_download = tmp_path / "existing.txt"
-    existing_download.write_bytes(b"local")
+def test_scoped_file_read_uses_only_typed_fixed_command_and_validates_output(monkeypatch):
+    host = HostConfig(name="one", host="fixture.invalid", username="fixture",
+                      private_key_path="/private/one", host_key_fingerprint="SHA256:" + "A" * 43)
+    config = Config(hosts=[host], grants=[Grant("oidc:alice", "one", "viewer", ("files.read",))])
+    manager = SshSessionManager(config)
+    calls = []
+    payload = {"name": "readme.txt", "type": "file", "size": 4, "mtime": 1,
+               "sha256": "a" * 64, "offset": 0, "next_offset": None, "data": "dGVzdA=="}
 
-    with pytest.raises(ValueError, match="Local file already exists"):
-        manager.download_file("remote", "/remote/source.txt", str(existing_download))
+    def execute(command, **kwargs):
+        calls.append((command, kwargs))
+        return type("Result", (), {"exit_status": 0, "truncated": False,
+                                     "output": json.dumps(payload)})()
 
-    with pytest.raises(ValueError, match="Remote file already exists"):
-        manager.upload_file("remote", str(existing_download), "/uploads/existing.txt")
+    monkeypatch.setattr(manager, "_get_or_create_session",
+                        lambda alias: type("Session", (), {"execute_command": staticmethod(execute)})())
+    token = current_subject.set("oidc:alice")
+    try:
+        result = manager.execute_operation("one", "files.read", {
+            "action": "read", "path": "/srv/allowed/readme.txt", "offset": 0, "length": 4,
+        })
+        assert result["host"] == "one" and result["untrusted"] is True
+        assert result["data"] == "dGVzdA==" and result["sha256"] == "a" * 64
+        assert calls[0][0] == "mcpz-file-read-v1"
+        assert b"/srv/allowed/readme.txt" in calls[0][1]["input_data"]
+        with pytest.raises(PolicyDenied):
+            manager.execute_operation("one", "files.read", {
+                "action": "stat", "path": "/etc/shadow", "arbitrary": True,
+            })
+    finally:
+        current_subject.reset(token)
+
+
+def test_file_read_grant_required_before_ssh(monkeypatch):
+    host = HostConfig(name="one", host="fixture.invalid", username="fixture",
+                      private_key_path="/private/one", host_key_fingerprint="SHA256:" + "A" * 43)
+    manager = SshSessionManager(Config(hosts=[host]))
+    calls = []
+    monkeypatch.setattr(manager, "_get_or_create_session", lambda alias: calls.append(alias))
+    token = current_subject.set("oidc:alice")
+    try:
+        with pytest.raises(PolicyDenied):
+            manager.execute_operation("one", "files.read", {"action": "stat", "path": "/srv/allowed"})
+    finally:
+        current_subject.reset(token)
+    assert calls == []
+
+
+def test_file_write_plan_binds_source_digest_target_and_requires_independent_approval(tmp_path, monkeypatch):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    source = allowed / "settings.conf"
+    source.write_text("new=approved\n", encoding="utf-8")
+    host = HostConfig(name="one", host="fixture.invalid", username="mcpz-agent",
+                      private_key_path="/private/one", host_key_fingerprint="SHA256:" + "A" * 43,
+                      privileged_operations=True)
+    config = Config(hosts=[host], grants=[
+        Grant("oidc:alice", "one", "operator", ("files.write",)),
+        Grant("oidc:approver", "one", "approver", ("files.write",)),
+    ], security=SecurityConfig(allowed_local_paths=[str(allowed)], writes_enabled=True,
+                              state_path=str(tmp_path / "state" / "state.db"),
+                              approval_signing_key_path=str(tmp_path / "keys" / "approval.pem")))
+    manager = SshSessionManager(config)
+    remote_hash = "b" * 64
+    monkeypatch.setattr(manager, "_remote_file_stat", lambda host, path: {
+        "name": "settings.conf", "type": "file", "size": 4, "mtime": 1, "sha256": remote_hash,
+    })
+    monkeypatch.setattr(manager, "_remote_file_preview", lambda host, path: {
+        "sha256": remote_hash, "size": 4, "data": b"old=1\n",
+    })
+    service = McpService(manager, StateStore(Path(config.security.state_path)))
+    token = current_subject.set("oidc:alice")
+    try:
+        plan = service.plan_file_write("one", str(source), "/srv/mcpz/app/settings.conf")
+        assert plan["state"] == "pending"
+        assert plan["plan"]["operation"] == "files.write"
+        assert plan["plan"]["args"]["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+        assert plan["plan"]["preconditions"]["target_state"] == remote_hash
+        with pytest.raises(PolicyDenied):
+            service.upload_file("one", str(source), "/srv/mcpz/app/settings.conf")
+    finally:
+        current_subject.reset(token)
+        service.jobs.stop()

@@ -73,6 +73,8 @@ def test_http_runner_passes_config_to_uvicorn(monkeypatch):
         "host": "127.0.0.1",
         "port": 9123,
         "log_level": "warning",
+        "proxy_headers": True,
+        "forwarded_allow_ips": "127.0.0.1,::1",
     }
 
 

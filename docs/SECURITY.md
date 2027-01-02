@@ -1,5 +1,11 @@
 # Security Best Practices
 
+> MCPZ staging security migration: legacy upstream inventory samples below are not accepted as written. Follow [version 1 SSH inventory](SSH_INVENTORY.md) instead (dedicated keys, independently verified pins, no passwords). Remote HTTP requires OIDC; see [remote auth](REMOTE_AUTH.md).
+
+
+> MCPZ security update: for supported remote transport, see [Remote authentication](REMOTE_AUTH.md). Inherited API-key remote and anonymous/shared-shell examples are not supported.
+
+
 > **Inherited upstream reference (v2.2.0).** This guide describes SSH MCP Bridge, not a hardened MCPZ release. Do not run its deployment commands against production or pull upstream images as MCPZ. Start with the [MCPZ README](../README.md) and [foundation notes](MCPZ_FOUNDATION.md).
 
 Comprehensive security guide for SSH MCP Bridge deployment.
@@ -50,7 +56,7 @@ hosts:
 # Bad - avoid this
 hosts:
   - name: server
-    password: "plaintext-password"
+    password: "plaintext-password"  # pragma: allowlist secret (synthetic example or test fixture)
 
 # Good - use SSH keys
 hosts:

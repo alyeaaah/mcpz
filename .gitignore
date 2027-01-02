@@ -79,3 +79,17 @@ docker-compose.override.yml
 Thumbs.db
 .Spotlight-V100
 .Trashes
+
+# Developer tool caches
+.mypy_cache/
+.ruff_cache/
+
+.venv-locked/
+
+# Local SQLite state and backups
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
