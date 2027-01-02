@@ -13,7 +13,8 @@ and synthetic tokens. They do not establish real identity-provider sign-in.
 | MCP Inspector CLI | 2.21.0 | Passed (initial + local recheck) | Passed | Passed (dashboard fixture) |
 | Gemini CLI | 0.74.1 | Passed (local recheck) | Not tested | Not tested |
 | Claude Code | 2.0.15 | Passed (local recheck) | Not tested | Not tested |
-| Codex CLI | 0.172.0-alpha.2 | Unavailable (cloud runtime/transport) | Not tested | Not tested |
+| Codex CLI (cloud) | 0.172.0-alpha.2 | Unavailable (nested runtime with original fixture) | Not tested | Not tested |
+| Codex CLI (Mac) | 0.155.1 | Passed (local signed-token UAT) | Passed | Passed (patched fixture / status annotation) |
 | ChatGPT custom connector | – | Not tested | Not tested | Not tested |
 | Claude custom connector (web) | – | Not tested | Not tested | Not tested |
 
@@ -22,8 +23,9 @@ Why some cells are not tested:
 - **Gemini CLI and Claude Code** call tools only through a signed-in model. The
   checks used an empty home directory, so no account or model usage was involved.
 - **Codex CLI** was also attempted via its native app-server MCP status and
-  tool-call interfaces; local runtime restrictions prevented the complete flow.
-  See the recheck below.
+  tool-call interfaces; the original self-signed CA-as-server fixture failed
+  strict TLS and the cloud nested runtime prevented the complete flow. Mac UAT
+  with the corrected local fixture passed. See the recheck below.
 - **ChatGPT and Claude connectors** run in the vendor's cloud. They need an
   eligible workspace, a reachable HTTPS endpoint (or approved supported private
   tunnel) and a real identity provider, none of which were set up for this test.
@@ -99,6 +101,32 @@ asyncio fixture-loop configuration option.
 Real interactive identity-provider login, signed-in coding-agent tool calls,
 ChatGPT and Claude web connector UAT remain unverified. A local-only test is not
 full #25 acceptance; any revised scope must be recorded explicitly by the owner.
+
+## Mac local UAT (2027-01-02, Refs #25)
+
+User-approved Mac test (Apple silicon, Python 3.12.7, Codex CLI `0.155.1`,
+ChatGPT subscription sign-in). No API key or real target was used; no persistent
+MCP configuration installed. The original fixture certificate was a CA used as
+a TLS server leaf; strict Rust TLS rejected it even though Python/Node accepted
+it. The fixture now generates a temporary root CA and distinct signed server
+leaf. Trust stays scoped to the test, without changing system trust.
+
+Native Codex app-server viewer discovery returned only `list_hosts` and
+`services_list`. On the corrected fixture, real model tool-call events confirmed
+`services_list` completed and `plan_services_change` completed; DB inspection
+confirmed zero jobs existed for the immutable plan before the distinct simulated
+human dashboard approval. Codex then correctly requested an additional local tool
+approval when polling the previously unannotated `job_status`. Marking the poll
+accurately read-only (authorization and ordinary audit unchanged; cancellation
+and write tools remain non-read-only) let native `job_status` complete. The
+fixture job reached `succeeded`. This evidence used actual Codex with ephemeral
+CLI sessions, read-only sandbox, synthetic token environment variable, and the
+fixture CA. No live managed endpoint was accessed.
+
+Mac Claude Code `2.1.20` was installed, but signed-in status could not be
+confirmed; Gemini CLI was not installed. Their prior cloud connection-only
+results remain the limit of verified use. Real OAuth consent and ChatGPT/Claude
+web connectors remain untested; #25 is not fully accepted.
 
 ## Connect a client
 
