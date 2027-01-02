@@ -60,6 +60,10 @@ compose up --detach --wait --wait-timeout 120
 id=$(compose ps -q mcpz)
 docker inspect "$id" --format '{{.State.Health.Status}} user={{.Config.User}} readonly={{.HostConfig.ReadonlyRootfs}} privileged={{.HostConfig.Privileged}} caps={{.HostConfig.CapDrop}} memory={{.HostConfig.Memory}} pids={{.HostConfig.PidsLimit}}' | tee "$work/inspect"
 grep -q 'healthy .*readonly=true privileged=false caps=\[ALL\] memory=536870912 pids=128' "$work/inspect"
+# Check the running engine's actual disk log-rotation and swap caps, not just YAML.
+docker inspect "$id" --format '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}} {{index .HostConfig.LogConfig.Config "max-file"}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}}' | tee "$work/resources"
+grep -qx 'json-file 10m 3 536870912 1000000000' "$work/resources"
+echo "engine caps: 10 MiB x 3 log files, no extra swap, 1 CPU"
 test "$(docker port "$id" | tr -d '\n')" = "8080/tcp -> 127.0.0.1:$MCPZ_PORT"
 docker inspect "$id" --format '{{json .Mounts}}' | absent docker.sock
 

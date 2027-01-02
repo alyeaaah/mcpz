@@ -60,6 +60,44 @@ The memory workload is not sustained SSH job saturation; the concurrent fixture
 provides separate bounded-read evidence. The scan covers the built image at
 that time, not all future dependencies or configurations.
 
+## Codex-first #26 release-candidate gate (2027-01-02)
+
+The owner accepted #25 under the documented Codex-first scope. PR #49 merged
+into staging as `590fd71ba7598b9dbef1cbc9d371d35aa0bff2b5` (tree
+`52516777665de2284668b56c4f12cf0a798cfb8f`). The release gate must revalidate
+this updated source, including the corrected test-only TLS chain and read-only
+job polling annotation, on the exact subsequently merged staging commit.
+Prior batches are historical evidence, not the approval for this candidate.
+
+Fresh local gate on the #26 issue candidate, Python 3.12.16 with the exact
+hashed CI dependency list (`python -m pip install --require-hashes
+--only-binary=:all: -r ci/requirements.lock` then `bash ci/check.sh`):
+415 tests passed in 51.52 seconds, zero skips; pip dependency consistency,
+Ruff (0.17.8), mypy (2.5.0, 33 source files), both pip-audit (2.10.1)
+dependency scans and detect-secrets (1.5.0, zero findings) all passed.
+The shell syntax check `bash -n ci/rollout/rehearse.sh` passed. The candidate
+only changes release evidence and test/CI assertions, not runtime code.
+
+| #26 acceptance area | Reproduction and required result |
+| --- | --- |
+| Authn/authz, CSRF, actor/host and raw-command boundary | `ci/check.sh`: HTTP, MCP, approvals, dashboard, policy and gateway tests; deny forged tokens, approvals and unauthorized operations before execution |
+| Replay, concurrent approval, key trust and SSH/SFTP injection | `ci/check.sh`: approvals, SSH inventory, target helpers, file transfer policy; `ci/ssh-fixture/run.sh`: actual disposable Ubuntu SSH, signed privileged helpers, key rotation and replay denial |
+| Compose/command injection, SSRF, log and secret leakage | `ci/check.sh`: typed operations, Compose, Nginx, Git, logs and redaction; `ci/operations-fixture/run.sh`: actual SSH helper and end-to-end negative cases |
+| Recovery, state retention, backup/restore, kill switch and rollback | `ci/check.sh`: jobs, approvals, security state and operations support; `ci/docker_integration.py` and `ci/rollout/rehearse.sh`: real disposable Docker backup and rollback, restored state, broken-release refusal |
+| Resource limits and bounded load | `ci/rollout/rehearse.sh`: live engine inspect confirms memory+swap cap 512 MiB, 1 CPU, 128 pids and 10 MiB × 3 log rotation; idle ≤256 MiB, loaded ≤384 MiB, no OOM/restart; `ci/operations-fixture/run.sh`: 48 concurrent reads, report served/refused and measured peak; quota/retention tests assert bounded local state |
+| E2E, image and high/critical security scan | `Tests / batch-validation`: exact staging SHA, pinned dependency installation, build local image without publishing, isolated Ubuntu SSH/operation fixtures, MCP client flow, actual Docker helpers, Compose rehearsal, Trivy v0.70.0 non-ignoring HIGH/CRITICAL OS/library and secret scan; every step must succeed |
+
+The disk retention check includes the configured and actual Docker log rotation
+caps, SQLite database-size and backup quotas, history pruning, and readiness
+refusal with low free disk. It does not measure a production host's future disk
+growth or off-site backup performance. Do not substitute historical metrics for
+the new run. Docker and Trivy are unavailable in the local cloud development
+environment, so the existing isolated Ubuntu GitHub batch is required for the
+real-engine portions; local tests alone cannot fulfill #26. The exact batch run
+ID, per-step outcomes, observed memory/concurrency metrics and scan results must
+be attached to issue #26 / the release PR after this gate runs. This avoids a
+self-referential evidence commit invalidating its own successful staging SHA.
+
 ## Open before any real server
 
 | Item | Why it is open |
