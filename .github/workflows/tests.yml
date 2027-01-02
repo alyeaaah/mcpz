@@ -24,7 +24,7 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     env:
-      TRANSFER_PREDECESSOR: 052348eff03b60351ff4d92af8ec1ebb07a015a5  # pragma: allowlist secret (public git commit SHA)
+      TRANSFER_PREDECESSOR: 46f04e0981f0545582fe84163243444c29145fd4  # pragma: allowlist secret (public git commit SHA)
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -77,8 +77,9 @@ jobs:
       - name: No-network private client probe of the same image
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         run: |
+          # State readiness needs 64 MiB free after SQLite and TLS fixtures are created.
           docker run --rm --network none --read-only \
-            --tmpfs /tmp:size=64m,mode=1777,noexec,nosuid,nodev \
+            --tmpfs /tmp:size=128m,mode=1777,noexec,nosuid,nodev \
             --cap-drop ALL --security-opt no-new-privileges=true \
             --memory 512m --memory-swap 512m --cpus 1 --pids-limit 128 \
             --mount "type=bind,src=$PWD/ci,dst=/probe,readonly" \

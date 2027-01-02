@@ -1,1 +1,1 @@
-2027-01-02: one-time encrypted local-only #27 rollout image transfer, full exact staging gate (Refs #27)
+2027-01-02: owner-authorized second #27 batch; private probe tmpfs headroom; one-time encrypted transfer (Refs #27)
