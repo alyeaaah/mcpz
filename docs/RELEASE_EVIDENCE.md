@@ -65,9 +65,9 @@ that time, not all future dependencies or configurations.
 | Item | Why it is open |
 | --- | --- |
 | Operating system packages in the image | Remediated for the exact validated staging SHA: Ubuntu 24.04 image passed the non-ignoring HIGH/CRITICAL Trivy gate. Rescan each candidate. |
-| Real identity provider | Sign-in was tested only against synthetic tokens and a fake provider |
-| ChatGPT and Claude connectors | Need the owner's accounts and a public address |
-| Gemini CLI and Claude Code | Connection only; no model called a tool |
+| Real identity provider | Deferred UAT #52; sign-in tested only against synthetic tokens and a fake provider |
+| ChatGPT and Claude connectors | Deferred UAT #52; need eligible accounts and an approved reachable endpoint |
+| Gemini CLI and Claude Code | Deferred UAT #51 and #50 respectively; connection only, no model called a tool |
 | Real Let's Encrypt and GitHub | Tested with a local certificate authority and a local Git server |
 | Docker's real package repository | Installation used synthetic signed packages |
 | Volume backup | The latest disposable real Docker engine resource backup and cleanup passed; real host backup location and off-site recovery still require operator approval. |
@@ -77,4 +77,8 @@ that time, not all future dependencies or configurations.
 | Independent review | Code and tests were written by the same AI assistant |
 | GitHub batch CI and branch protection | Verified for PR #44; repeat on exact staging SHA of every future release. |
 
-Issues #25, #26 and #27 remain open pending their full acceptance/dependency gates. Passing isolated engineering checks does not mean real-provider or real-host acceptance.
+Owner-approved Codex-first MVP scope (2027-01-02): #25 local Codex and protocol
+interop acceptance is documented in [client compatibility](CLIENT_COMPATIBILITY.md).
+#50–#52 track deferred client UAT. #26 and #27 still require their own acceptance
+and dependency gates. Passing isolated engineering checks does not imply
+real-provider or real-host acceptance.

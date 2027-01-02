@@ -12,7 +12,7 @@ Operators of multiple VPSs repeatedly switch SSH sessions, inspect logs, install
 ## 3. MVP requirements (P0)
 | ID | Feature | Required behavior / acceptance |
 |---|---|---|
-| F01 | MCP interoperability | Remote Streamable HTTP over HTTPS with OAuth/OIDC discovery, authenticated tool discovery and typed tool schemas. Local stdio for isolated development. Validate MCP Inspector, eligible ChatGPT workspace, Claude custom connector and Gemini CLI or supported MCP-capable successor; document limitations. |
+| F01 | MCP interoperability | Remote Streamable HTTP over HTTPS with OAuth/OIDC discovery, authenticated tool discovery and typed tool schemas. Local stdio for isolated development. Validate local Codex CLI and MCP Inspector for the Codex-first MVP (owner-approved 2027-01-02); retain eligible ChatGPT workspace, Claude custom connector/CLI and Gemini CLI or supported successor as follow-up UAT; document limitations. |
 | F02 | Inventory and SSH | Admin enrolls three aliases including gateway host; stores dedicated per-host key references and out-of-band verified host fingerprints. Strict known_hosts, no automatic trust, SSH account isolation, no credentials/addresses in AI responses. Per-principal host and operation grants. |
 | F03 | Execution | Typed read-only operations execute immediately when authorized; restricted noninteractive commands via reviewed server templates. Unclassified shell commands denied by default; approved opt-in narrowly scoped commands only, never arbitrary root shell. Writes return pending approval/job IDs; output bounded, concurrent streams, timeout, cancel and honest uncertain state. |
 | F04 | Human approval | Preview immutable host, exact operation/arguments/diff, risk, requester and expiry. Independent authenticated human approval; atomic single-use consumption, reauthorize and verify preconditions at execution, reject tampering/replay. Global and per-host write kill switches. |
@@ -45,7 +45,7 @@ Historical metrics and alerts, scheduled or autonomous maintenance, database bac
 
 ## 7. MVP release criteria
 1. All P0 tasks accepted with automated tests and reviewed threat model; no unresolved critical/high security defects.
-2. Three synthetic or non-production aliases discoverable; each required client compatibility outcome documented (unsupported features explicitly marked).
+2. Three synthetic or non-production aliases discoverable; Codex-first required compatibility outcomes documented (unverified clients explicitly marked), with follow-up client acceptance tracked in #50–#52.
 3. Repeatable approval-gated package, Docker Compose, Nginx TLS and Git deployment flows on isolated Ubuntu targets; deny unauthorized host, forged/replayed approvals, wrong key, path traversal, privilege escape and secret leakage.
 4. Demonstrate failure recovery, restart persistence, bounded logs, cancellation/unknown state, kill switch, backup/restore and rollback.
 5. Measure resource budget and conduct staged rollout only after owner review; no live service changes in development. See [roadmap](ROADMAP.md).

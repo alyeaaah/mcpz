@@ -51,8 +51,15 @@ def test_capacity_idempotency_cancel_and_owner(tmp_path, monkeypatch):
             runner.submit("one", "host.health", {})
         with pytest.raises(ValueError, match="already has a worker"):
             JobRunner(manager, state)
+        with state.transaction() as conn:
+            before = tuple(conn.execute("SELECT state, cancel_requested, updated_at FROM jobs WHERE id=?", (job["id"],)).fetchone())
+        assert runner.status(job["id"])["id"] == job["id"]
+        with state.transaction() as conn:
+            assert tuple(conn.execute("SELECT state, cancel_requested, updated_at FROM jobs WHERE id=?", (job["id"],)).fetchone()) == before
         other = current_subject.set("oidc:bob")
         try:
+            with pytest.raises(PolicyDenied):
+                runner.status(job["id"])
             with pytest.raises(PolicyDenied):
                 runner.status(job["id"], cancel=True)
         finally:

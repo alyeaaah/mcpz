@@ -145,6 +145,10 @@ def test_every_target_operation_has_a_typed_tool(gateway):
         assert "restart" in schema and "nginx" not in schema
         assert tools["services_list"].annotations.read_only_hint
         assert not tools["plan_services_change"].annotations.read_only_hint
+        assert tools["job_status"].annotations.read_only_hint is True
+        assert tools["job_status"].annotations.destructive_hint is False
+        assert tools["job_status"].annotations.open_world_hint is False
+        assert tools["cancel_job"].annotations is None or not tools["cancel_job"].annotations.read_only_hint
         result = await mcp.call_tool("plan_services_change", {"host": "one", "args": CHANGE})
         assert result.structured_content["state"] == "pending"
         assert (await mcp.call_tool("services_list", {"host": "one"})).structured_content["untrusted"]
