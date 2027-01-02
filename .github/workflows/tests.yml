@@ -23,6 +23,8 @@ jobs:
        github.head_ref == 'feat/mvp-completion' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    env:
+      TRANSFER_PREDECESSOR: 657eecbaf1e5b76159eb349913c0f78a3a8efc04  # pragma: allowlist secret (public git commit SHA)
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -38,13 +40,18 @@ jobs:
         run: bash ci/check.sh
       - name: Build pinned MCPZ image (no push)
         id: image-build
-        run: docker build -t mcpz-ci:local .
+        run: |
+          set -euo pipefail
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t mcpz-ci:local .
+          echo "image_id=$(docker image inspect mcpz-ci:local --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
       - name: Isolated Ubuntu SSH and CLI smoke
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         run: bash ci/ssh-fixture/run.sh
       - name: Typed target operations on a disposable Ubuntu target
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
-        run: bash ci/operations-fixture/run.sh
+        env:
+          SCANNED_IMAGE_ID: ${{ steps.image-build.outputs.image_id }}
+        run: bash ci/operations-fixture/run.sh --pinned-image "$SCANNED_IMAGE_ID" "$GITHUB_SHA"
       - name: MCP client flow over TLS with signed tokens
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         run: PYTHONPATH=src python ci/interop_smoke.py
@@ -54,8 +61,15 @@ jobs:
       - name: Rollout rehearsal with the production Compose file
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         run: bash ci/rollout/rehearse.sh
-      - name: Scan the built image (OS packages, Python libraries and secrets)
+      - name: Verify exact built image identity before scan
+        id: verify-image-before-scan
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        env:
+          SCANNED_IMAGE_ID: ${{ steps.image-build.outputs.image_id }}
+        run: bash ci/rollout/verify-image.sh mcpz-ci:local "$SCANNED_IMAGE_ID" "$GITHUB_SHA"
+      - name: Scan the built image (OS packages, Python libraries and secrets)
+        id: image-scan
+        if: ${{ !cancelled() && steps.verify-image-before-scan.conclusion == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.70.0
@@ -69,6 +83,49 @@ jobs:
           format: table
           cache: 'false'
           timeout: 10m
+      - name: No-network private client probe of the same image
+        if: ${{ !cancelled() && steps.image-scan.conclusion == 'success' }}
+        env:
+          SCANNED_IMAGE_ID: ${{ steps.image-build.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          bash ci/rollout/verify-image.sh mcpz-ci:local "$SCANNED_IMAGE_ID" "$GITHUB_SHA"
+          # State readiness needs 64 MiB free after SQLite and TLS fixtures are created.
+          docker run --rm --network none --read-only \
+            --tmpfs /tmp:size=128m,mode=1777,noexec,nosuid,nodev \
+            --cap-drop ALL --security-opt no-new-privileges=true \
+            --memory 512m --memory-swap 512m --cpus 1 --pids-limit 128 \
+            --mount "type=bind,src=$PWD/ci,dst=/probe,readonly" \
+            --env PYTHONPATH=/app/src:/probe --entrypoint python \
+            "$SCANNED_IMAGE_ID" /probe/rollout/private_probe.py
+      # One owner-authorized #27 transfer. Only the first attempt of the push
+      # advancing staging from the reviewed predecessor may upload ciphertext.
+      - name: Encrypt the exact scanned image for one-time private transfer
+        if: >-
+          success() && github.event_name == 'push' && github.ref == 'refs/heads/staging' &&
+          github.event.before == env.TRANSFER_PREDECESSOR && github.run_attempt == 1
+        env:
+          SCANNED_IMAGE_ID: ${{ steps.image-build.outputs.image_id }}
+        run: >-
+          bash ci/rollout/export-image.sh mcpz-ci:local "$SCANNED_IMAGE_ID" "$GITHUB_SHA"
+          ci/rollout/transfer-recipient.pem
+          F9:F0:C1:6E:90:BB:04:5D:A6:4A:4E:2B:91:D5:CD:44:73:40:60:8D:BC:C2:E8:CB:DC:11:30:80:5C:12:5C:C7
+          "$RUNNER_TEMP/mcpz-encrypted-transfer"
+      - name: Upload ciphertext only (one day)
+        if: >-
+          success() && github.event_name == 'push' && github.ref == 'refs/heads/staging' &&
+          github.event.before == env.TRANSFER_PREDECESSOR && github.run_attempt == 1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mcpz-encrypted-transfer-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/mcpz-encrypted-transfer/image.tar.gz.cms
+            ${{ runner.temp }}/mcpz-encrypted-transfer/manifest.txt
+            ${{ runner.temp }}/mcpz-encrypted-transfer/sha256.txt
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   release-gate:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest

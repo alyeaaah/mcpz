@@ -1,0 +1,35 @@
+# Inert bootstrap ONLY. No external networking, no enrolled hosts, no keys.
+# Use a verified locally loaded image. No build, pull, ports, or network joining.
+services:
+  mcpz:
+    image: ${MCPZ_IMAGE:?verified local image required}
+    pull_policy: never
+    restart: unless-stopped
+    user: "${MCPZ_UID:-1000}:${MCPZ_GID:-1000}"
+    command: ["--http", "config.yaml"]
+    environment:
+      MCPZ_STATE_PATH: /var/lib/mcpz/state.db
+    volumes:
+      - ${MCPZ_DIR:?private runtime directory required}/config.yaml:/app/config.yaml:ro
+      - ${MCPZ_DIR:?private runtime directory required}/runtime/state:/var/lib/mcpz
+      - ${MCPZ_DIR:?private runtime directory required}/runtime/backups:/var/backups/mcpz
+    network_mode: none
+    healthcheck:
+      test: ["CMD", "python", "-m", "ssh_mcp_bridge.admin", "ready"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 60s
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

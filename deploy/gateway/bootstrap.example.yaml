@@ -1,0 +1,24 @@
+# INERT bootstrap only: reserved, unconfigured identity provider; network_mode none.
+# /ready is local process/state readiness, NOT real OAuth or MCP client access.
+server:
+  host: 127.0.0.1
+  port: 8080
+  enable_http: true
+  enable_stdio: false
+  auth_mode: oidc
+  allowed_hosts: ["127.0.0.1", localhost]
+  trusted_proxy_ips: []
+  oauth:
+    enabled: true
+    provider: jwt
+    issuer: https://unconfigured.example.invalid/
+    audience: mcpz-unconfigured
+    jwks_uri: https://unconfigured.example.invalid/jwks
+    base_url: https://mcpz.example.invalid
+    required_scopes: ["mcp:read"]
+inventory_version: 1
+hosts: []
+grants: []
+security:
+  writes_enabled: false
+  state_path: /var/lib/mcpz/state.db
