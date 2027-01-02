@@ -14,11 +14,14 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 import ssl
 from importlib.metadata import version
 from pathlib import Path
 
+import httpx2
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from fastmcp.client.transports import StreamableHttpTransport
 from https_gateway import ISSUER, gateway
 
@@ -38,19 +41,22 @@ def adapt(manager):
 def check_oauth(site):
     """Unauthenticated discovery, and refusal of the wrong kinds of token."""
     context = ssl.create_default_context(cafile=str(site.pem))
+    # Only this disposable, loopback fixture is contacted; never inherit a proxy.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
 
     def post(token=None):
         request = urllib.request.Request(site.base + "/mcp", data=b"{}", headers={
             "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
             **({"Authorization": "Bearer " + token} if token else {})})
         try:
-            return urllib.request.urlopen(request, context=context).status, ""
+            return opener.open(request).status, ""
         except urllib.error.HTTPError as error:
             return error.code, error.headers.get("WWW-Authenticate", "")
     status, challenge = post()
     assert status == 401 and "resource_metadata=" in challenge, challenge
     metadata_url = challenge.split('resource_metadata="')[1].split('"')[0]
-    metadata = json.load(urllib.request.urlopen(metadata_url, context=context))
+    assert urlsplit(metadata_url).netloc == urlsplit(site.base).netloc and urlsplit(metadata_url).scheme == "https"
+    metadata = json.load(opener.open(metadata_url))
     assert metadata["resource"] == site.base + "/mcp" and metadata["authorization_servers"] == [ISSUER + "/"]
     for bad in (site.token("assistant", "operator", "mcpz:approve"), site.token("assistant", scope="other"), site.token("assistant", lifetime=-60)):
         assert post(bad)[0] in {401, 403}
@@ -80,15 +86,33 @@ def flow(site, name, call):
 
 
 def python_client(site):
-    def call(method, tool, args):
+    def call(method, tool, args, subject="assistant"):
         async def run():
-            transport = StreamableHttpTransport(site.base + "/mcp", headers={"Authorization": "Bearer " + site.token("assistant")},
-                                                verify=ssl.create_default_context(cafile=str(site.pem)))
+            context = ssl.create_default_context(cafile=str(site.pem))
+            transport = StreamableHttpTransport(
+                site.base + "/mcp", headers={"Authorization": "Bearer " + site.token(subject)},
+                httpx_client_factory=lambda **kwargs: httpx2.AsyncClient(verify=context, trust_env=False, **kwargs),
+            )
             async with Client(transport) as client:
                 if method == "tools/list":
                     return [tool.name for tool in await client.list_tools()]
                 return (await client.call_tool(tool, args)).structured_content
         return asyncio.run(run())
+    # Check an authenticated viewer before any operator plan is created.
+    viewer_tools = call("tools/list", None, {}, "viewer")
+    assert "services_list" in viewer_tools and not any(tool.startswith("plan_") for tool in viewer_tools)
+    assert "demo.service" in json.dumps(call("tools/call", "services_list", {"host": "web"}, "viewer"))
+    with site.service.state.transaction() as conn:
+        before = tuple(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("plans", "jobs"))
+    try:
+        call("tools/call", "plan_services_change", {"host": "web", "args": CHANGE}, "viewer")
+    except ToolError:
+        pass
+    else:
+        raise AssertionError("viewer obtained a write plan")
+    with site.service.state.transaction() as conn:
+        assert tuple(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("plans", "jobs")) == before
+    print("viewer: authorized read succeeded; write tool hidden and direct call refused")
     flow(site, f"FastMCP {version('fastmcp')} / MCP Python SDK {version('mcp')}", call)
 
 
@@ -168,7 +192,8 @@ def main():
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
         host = HostConfig(name="web", host="web.invalid", username="mcpz-agent", private_key_path=str(key),
                           host_key_fingerprint="SHA256:" + "A" * 43, privileged_operations=True)
-        grants = [Grant("oidc:assistant", "web", "operator", OPERATIONS), Grant("oidc:person", "web", "approver", ("services.change",))]
+        grants = [Grant("oidc:assistant", "web", "operator", OPERATIONS), Grant("oidc:person", "web", "approver", ("services.change",)),
+                  Grant("oidc:viewer", "web", "viewer", ("services.list",))]
         with gateway([host], grants, adapt=adapt) as site:
             check_oauth(site)
             python_client(site)
