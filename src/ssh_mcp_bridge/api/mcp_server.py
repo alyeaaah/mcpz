@@ -250,7 +250,7 @@ def create_mcp_server(
         """Create an immutable digest-bound plan for an independently approved file replacement."""
         return service.plan_file_write(host, local_path, remote_path)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False))
     @visible_errors
     def job_status(job_id: str) -> dict:
         """Poll a job owned by the authenticated principal."""

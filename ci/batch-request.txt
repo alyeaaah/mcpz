@@ -1,1 +1,1 @@
-MVP stabilization: full regression, image scan and staging validation
+2027-01-02: Codex-first MVP exact staging security/resource/E2E release batch (Refs #26)
