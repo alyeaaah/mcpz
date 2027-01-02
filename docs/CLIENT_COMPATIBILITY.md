@@ -4,15 +4,16 @@ MCPZ speaks MCP Streamable HTTP at `https://<gateway>/mcp` and accepts OAuth
 bearer tokens. It needs no OpenAI or other model API key. Results distinguish the initial 2027-01-01 developer-machine run from the
 validated staging batch [53179696842](https://github.com/alyeaaah/mcpz/actions/runs/53179696842)
 (commit `e440a3df50c6b4ef239aa0767b54a7e8ec1d53f6`, subsequently merged
-into main in PR #44) and the 2027-01-02 cloud recheck. All used verified TLS
+into main in PR #44) and the 2027-01-02 cloud rechecks. The successful connections used verified TLS
 and synthetic tokens. They do not establish real identity-provider sign-in.
 
 | Client | Version | Connect and discover | Read | Plan, human approval, job polling |
 | --- | --- | --- | --- | --- |
 | FastMCP Python client | 4.1.2 / MCP SDK 2.2.0 | Passed (batch + local) | Passed | Passed (dashboard fixture) |
-| MCP Inspector CLI | 2.21.0 | Passed (initial run only) | Passed (initial run) | Passed (initial run) |
-| Gemini CLI | 0.74.1 | Passed | Not tested | Not tested |
-| Claude Code | 2.0.15 | Passed | Not tested | Not tested |
+| MCP Inspector CLI | 2.21.0 | Passed (initial + local recheck) | Passed | Passed (dashboard fixture) |
+| Gemini CLI | 0.74.1 | Passed (local recheck) | Not tested | Not tested |
+| Claude Code | 2.0.15 | Passed (local recheck) | Not tested | Not tested |
+| Codex CLI | 0.172.0-alpha.2 | Unavailable (cloud runtime/transport) | Not tested | Not tested |
 | ChatGPT custom connector | – | Not tested | Not tested | Not tested |
 | Claude custom connector (web) | – | Not tested | Not tested | Not tested |
 
@@ -20,9 +21,12 @@ Why some cells are not tested:
 
 - **Gemini CLI and Claude Code** call tools only through a signed-in model. The
   checks used an empty home directory, so no account or model usage was involved.
+- **Codex CLI** was also attempted via its native app-server MCP status and
+  tool-call interfaces; local runtime restrictions prevented the complete flow.
+  See the recheck below.
 - **ChatGPT and Claude connectors** run in the vendor's cloud. They need an
-  eligible workspace, a public HTTPS endpoint and a real identity provider, none
-  of which exist in development.
+  eligible workspace, a reachable HTTPS endpoint (or approved supported private
+  tunnel) and a real identity provider, none of which were set up for this test.
 - **Interactive sign-in** of any client against a real provider. Discovery
   metadata (RFC 9728) was verified; clients were given a signed test token.
 
@@ -38,11 +42,14 @@ With the optional clients, install the pinned versions in an empty directory and
 pass it. `--claude` takes the path of an installed Claude Code.
 
 ```bash
-npm install --prefix ./clients --ignore-scripts @modelcontextprotocol/inspector@2.21.0 @google/gemini-cli@0.74.1
+npm install --prefix ./clients --ignore-scripts \
+  @modelcontextprotocol/inspector@2.21.0 @google/gemini-cli@0.74.1 \
+  @anthropic-ai/claude-code@2.0.15
 ```
 
 ```bash
-PYTHONPATH=src python ci/interop_smoke.py --clients ./clients --claude "$(command -v claude)"
+PYTHONPATH=src python ci/interop_smoke.py --clients ./clients \
+  --claude "$PWD/clients/node_modules/.bin/claude"
 ```
 
 The same run checks that operator, expired and wrong-scope tokens are refused,
@@ -51,6 +58,47 @@ cannot discover or directly call the write tool, and that planning alone starts
 no job. The loopback-only Python fixture ignores environment proxies while
 retaining certificate verification; this does not change production transport. The SSH
 target is synthetic there; `ci/operations-fixture` covers a real one.
+
+## Local client recheck (2027-01-02, Refs #25)
+
+Cloud Linux, Python 3.12, exact staging commit `e670b3534d0c7003546eb9e966e11c19574d9c12`
+([staging batch 53255642381](https://github.com/alyeaaah/mcpz/actions/runs/53255642381)).
+Ran the pinned-client reproduction above with disposable homes, synthetic
+identities and signed tokens, a temporary TLS certificate trusted only for the
+fixture, and the real loopback MCP gateway with simulated SSH operations. No
+model login, model API call, public endpoint, live credentials or actual VPS was
+used. The command completed successfully for the four requested fixture clients.
+
+- FastMCP and Inspector: verified connection, tool discovery, typed read of the
+  synthetic service, pending plan without a job, separate fixture dashboard
+  approval, and polling to `succeeded`.
+- OAuth protected-resource discovery: correct local resource metadata; wrong
+  audience, missing scope and expired signed tokens denied. FastMCP viewer:
+  read succeeded, write-plan tool hidden and direct write call refused without
+  creating a plan or job. No AI approval tool was advertised.
+- Gemini CLI and Claude Code: verified `mcp list` shows connected over fixture
+  TLS, with no model/API call. Their pinned `mcp --help` exposes configuration
+  and listing, not a standalone tool-call command; a signed-in model session
+  is needed to exercise those clients' read/write conversations.
+- Codex CLI: `codex --version` returned `0.172.0-alpha.2`. In isolated temporary
+  `HOME` and `CODEX_HOME` directories, an app-server configured with a loopback
+  MCP URL and a synthetic bearer-token environment variable reported an HTTP
+  transport error during MCP initialization via `mcpServerStatus/list`. The
+  direct `mcpServer/tool/call` path requires `thread/start`, which was refused
+  by the nested cloud filesystem sandbox (app-server socket directory ownership
+  / mode 0700 requirement). Setting private directory permissions and passing
+  the fixture CA did not make the test succeed. This is an unavailable/failed
+  local environment check, not evidence of a MCPZ protocol incompatibility;
+  no sandbox or TLS verification was weakened to continue.
+
+Focused regression: `PYTHONPATH=src python -m pytest -q tests/test_http_security.py
+tests/test_application.py tests/test_dashboard.py` (run as one command): 76 passed.
+The isolated pytest environment emitted a non-blocking warning for the missing
+asyncio fixture-loop configuration option.
+
+Real interactive identity-provider login, signed-in coding-agent tool calls,
+ChatGPT and Claude web connector UAT remain unverified. A local-only test is not
+full #25 acceptance; any revised scope must be recorded explicitly by the owner.
 
 ## Connect a client
 
