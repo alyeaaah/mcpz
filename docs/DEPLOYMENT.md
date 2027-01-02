@@ -11,6 +11,91 @@ rehearsed this on an ephemeral GitHub Actions runner and passed. See
 [release evidence](RELEASE_EVIDENCE.md) for the commit and measured limits;
 that is not an approval to access or deploy to a real VPS.
 
+## Initial private rollout and off-host image transfer (Refs #27)
+
+Use an approved test-only scope first; do **not** configure an existing public
+proxy, DNS record, real identity provider, target key or grant until the owner
+separately approves those changes. If the intended gateway already hosts other
+workloads, preserve them. Check RAM/disk, existing Docker networks and containers,
+occupied ports and memory pressure without printing credentials. Prefer building
+on the disposable CI runner rather than adding build load to a shared host.
+
+The reviewed one-time staging batch can export the same already-tested,
+Trivy-scanned image without a registry or plaintext artifact. It is restricted to
+the first push attempt from the reviewed predecessor. The committed recipient
+certificate is public; its matching one-time private key is generated separately
+and must never be committed, uploaded or printed. The export writes only an
+RSA-OAEP/AES-256-GCM CMS-encrypted gzip stream, metadata and SHA-256 checksums;
+artifact retention is one day. Never use an expired or mismatched certificate.
+
+Before transfer, verify the exact successful batch, main release gate, identical
+validated staging/main trees, image revision label, image ID and ciphertext
+checksum against the trusted workflow log (not only the downloaded manifest).
+Download the matching encrypted artifact with an authorized account. On the
+recipient machine, in a new private temporary directory, authenticate and decrypt
+the whole file before loading it. Do not pipe an unverified/decrypting stream into
+Docker. For example, using OpenSSL 3 and a separately stored one-time recipient
+certificate and key:
+
+```bash
+umask 077
+# Confirm checksums and manifest values against the exact CI job log first.
+sha256sum -c sha256.txt  # macOS: shasum -a 256 -c sha256.txt
+openssl cms -decrypt -binary -inform DER -in image.tar.gz.cms \
+  -recip /private/path/recipient.pem -inkey /private/path/recipient.key \
+  -out image.tar.gz
+gzip -t image.tar.gz
+```
+
+On any checksum, decryption or gzip failure, discard the output and stop. On the
+authorized gateway, ensure the export tag is not already used; transfer the
+verified gzip via existing SSH into `docker load`, verify the loaded Docker
+image ID and `org.opencontainers.image.revision` label against the exact CI log,
+then tag it locally by the verified revision. Never push this image. Remove the
+one-time private material and temporary archives after the verified transfer;
+delete the encrypted artifact when appropriate. No persistent build credentials
+or changes to existing workload images are needed.
+
+For a private signed-token smoke check, run the loaded, verified image as a
+separate **disposable** container with no network, no host ports or targets,
+read-only filesystem, tmpfs and the same resource caps as the gateway. Mount
+only the reviewed test fixtures read-only, e.g. the checkout's `ci/` directory
+at `/probe`; set `PYTHONPATH=/app/src:/probe` and run
+`python /probe/rollout/private_probe.py`. This starts the fixture inside the
+container, substitutes only the synthetic verification public-key lookup, and
+uses real TLS, RS256 signature and claim verification, plus the actual MCP
+transport. It proves empty inventory, rejected unauthenticated/invalid tokens,
+and no write plan or job. It is **not** real JWKS/IdP acceptance; do not weaken
+SSRF protection to access a private JWKS URL, and never keep the fixture running.
+
+After the probe exits, a harmless **inert** initial service can be prepared with
+`deploy/gateway/compose.bootstrap.yml`: locally loaded image only, no network,
+no ports, no build/pull, no target/key mounts, no dashboard or grants. Copy
+`bootstrap.example.yaml` to a new private runtime directory as `config.yaml`,
+create private state and backup directories, and keep `writes_enabled: false`.
+The reserved `.invalid` issuer deliberately does not provide sign-in, so this is
+not a usable remote MCP service. Readiness runs inside the container only. For
+example, set `MCPZ_IMAGE` to the verified local revision tag, `MCPZ_DIR` to a
+separate new runtime directory and `MCPZ_UID`/`MCPZ_GID` to its non-root owner:
+
+```bash
+export MCPZ_IMAGE MCPZ_DIR MCPZ_UID MCPZ_GID
+# Confirm capacity and ensure the directory and Compose project are new.
+docker compose -p mcpz-private -f deploy/gateway/compose.bootstrap.yml config --quiet
+docker compose -p mcpz-private -f deploy/gateway/compose.bootstrap.yml up --detach --wait
+docker compose -p mcpz-private -f deploy/gateway/compose.bootstrap.yml exec -T mcpz python -m ssh_mcp_bridge.admin ready
+```
+
+Verify actual engine isolation (network none, no published port, no Docker socket,
+read-only root, non-root, CPU/RAM/swap/PID/log rotation caps) and existing workload
+health. Test an initial state backup and verify it. To undo only this isolated
+installation, use its own Compose project `down` without deleting backup/state
+files, then confirm existing services are unchanged. No production service
+restart or firewall change is part of this bootstrap. Real IdP configuration,
+TLS ingress and staged read-only target enrollment remain separate reviewed
+steps below; a healthy inert container is **not** a successful remote client
+connection or approval for real management operations.
+
 ## 1. Prepare the gateway host
 
 Keep a second, separate SSH login to every server open during rollout. MCPZ is

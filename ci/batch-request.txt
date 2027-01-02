@@ -1,1 +1,1 @@
-2027-01-02: Codex-first MVP exact staging security/resource/E2E release batch (Refs #26)
+2027-01-02: one-time encrypted local-only #27 rollout image transfer, full exact staging gate (Refs #27)
