@@ -58,7 +58,11 @@ or changes to existing workload images are needed.
 
 For a private signed-token smoke check, run the loaded, verified image as a
 separate **disposable** container with no network, no host ports or targets,
-read-only filesystem, tmpfs and the same resource caps as the gateway. Mount
+read-only filesystem, a disposable `/tmp` tmpfs of 128 MiB, and the same
+CPU, memory (512 MiB), swap and PID caps as the gateway. State readiness
+requires at least 64 MiB free after SQLite and TLS fixtures are created; a
+64 MiB tmpfs therefore fails readiness even with a fresh database. Do not
+relax the readiness threshold or widen production mounts. Mount
 only the reviewed test fixtures read-only, e.g. the checkout's `ci/` directory
 at `/probe`; set `PYTHONPATH=/app/src:/probe` and run
 `python /probe/rollout/private_probe.py`. This starts the fixture inside the

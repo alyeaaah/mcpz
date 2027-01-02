@@ -3,7 +3,9 @@ import gzip
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
@@ -96,13 +98,33 @@ def test_transfer_is_one_shot_and_after_scan():
     scan = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("aquasecurity/trivy-action@"))
     encrypt = next(i for i, step in enumerate(steps) if step.get("name", "").startswith("Encrypt the exact scanned image"))
     upload = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@"))
-    assert scan < encrypt < upload
+    probe = next(i for i, step in enumerate(steps) if step.get("name") == "No-network private client probe of the same image")
+    assert scan < probe < encrypt < upload
+    probe_command = steps[probe]["run"]
+    assert "--tmpfs /tmp:size=128m,mode=1777,noexec,nosuid,nodev" in probe_command
+    assert "--network none --read-only" in probe_command
+    assert "--memory 512m --memory-swap 512m --cpus 1 --pids-limit 128" in probe_command
+    assert "--cap-drop ALL --security-opt no-new-privileges=true" in probe_command
     assert steps[encrypt]["if"] == steps[upload]["if"]
     assert "success()" in steps[upload]["if"] and "github.run_attempt == 1" in steps[upload]["if"]
     assert "github.event.before == env.TRANSFER_PREDECESSOR" in steps[upload]["if"]
-    assert workflow["jobs"]["batch-validation"]["env"]["TRANSFER_PREDECESSOR"] == "052348eff03b60351ff4d92af8ec1ebb07a015a5"  # pragma: allowlist secret (public git commit SHA)
+    assert workflow["jobs"]["batch-validation"]["env"]["TRANSFER_PREDECESSOR"] == "46f04e0981f0545582fe84163243444c29145fd4"  # pragma: allowlist secret (public git commit SHA)
     assert "github.event_name == 'push'" in steps[upload]["if"] and "refs/heads/staging" in steps[upload]["if"]
     artifact = steps[upload]["with"]
     assert artifact["retention-days"] == "1" and artifact["if-no-files-found"] == "error"
     assert {Path(line).name for line in artifact["path"].splitlines()} == {"image.tar.gz.cms", "manifest.txt", "sha256.txt"}
     assert "private" not in (ROOT / "ci/rollout/transfer-recipient.pem").read_text().lower()
+
+
+def test_private_probe_volume_headroom(tmp_path, monkeypatch):
+    from ssh_mcp_bridge.storage import state as storage
+
+    store = StateStore(tmp_path / "state" / "state.db")
+    used = store.path.stat().st_size
+    mib = 1024 * 1024
+    assert used > 0
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda _path: SimpleNamespace(free=64 * mib - used))
+    with pytest.raises(ValueError, match="State volume is almost full"):
+        store.check_ready()
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda _path: SimpleNamespace(free=128 * mib - used))
+    store.check_ready()
