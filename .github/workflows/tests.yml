@@ -23,6 +23,8 @@ jobs:
        github.head_ref == 'feat/mvp-completion' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    env:
+      TRANSFER_PREDECESSOR: 052348eff03b60351ff4d92af8ec1ebb07a015a5  # pragma: allowlist secret (public git commit SHA)
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -38,7 +40,10 @@ jobs:
         run: bash ci/check.sh
       - name: Build pinned MCPZ image (no push)
         id: image-build
-        run: docker build -t mcpz-ci:local .
+        run: |
+          set -euo pipefail
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t mcpz-ci:local .
+          echo "image_id=$(docker image inspect mcpz-ci:local --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
       - name: Isolated Ubuntu SSH and CLI smoke
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         run: bash ci/ssh-fixture/run.sh
@@ -69,6 +74,44 @@ jobs:
           format: table
           cache: 'false'
           timeout: 10m
+      - name: No-network private client probe of the same image
+        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        run: |
+          docker run --rm --network none --read-only \
+            --tmpfs /tmp:size=64m,mode=1777,noexec,nosuid,nodev \
+            --cap-drop ALL --security-opt no-new-privileges=true \
+            --memory 512m --memory-swap 512m --cpus 1 --pids-limit 128 \
+            --mount "type=bind,src=$PWD/ci,dst=/probe,readonly" \
+            --env PYTHONPATH=/app/src:/probe --entrypoint python \
+            mcpz-ci:local /probe/rollout/private_probe.py
+      # One owner-authorized #27 transfer. Only the first attempt of the push
+      # advancing staging from the reviewed predecessor may upload ciphertext.
+      - name: Encrypt the exact scanned image for one-time private transfer
+        if: >-
+          success() && github.event_name == 'push' && github.ref == 'refs/heads/staging' &&
+          github.event.before == env.TRANSFER_PREDECESSOR && github.run_attempt == 1
+        env:
+          SCANNED_IMAGE_ID: ${{ steps.image-build.outputs.image_id }}
+        run: >-
+          bash ci/rollout/export-image.sh mcpz-ci:local "$SCANNED_IMAGE_ID" "$GITHUB_SHA"
+          ci/rollout/transfer-recipient.pem
+          F9:F0:C1:6E:90:BB:04:5D:A6:4A:4E:2B:91:D5:CD:44:73:40:60:8D:BC:C2:E8:CB:DC:11:30:80:5C:12:5C:C7
+          "$RUNNER_TEMP/mcpz-encrypted-transfer"
+      - name: Upload ciphertext only (one day)
+        if: >-
+          success() && github.event_name == 'push' && github.ref == 'refs/heads/staging' &&
+          github.event.before == env.TRANSFER_PREDECESSOR && github.run_attempt == 1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mcpz-encrypted-transfer-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/mcpz-encrypted-transfer/image.tar.gz.cms
+            ${{ runner.temp }}/mcpz-encrypted-transfer/manifest.txt
+            ${{ runner.temp }}/mcpz-encrypted-transfer/sha256.txt
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   release-gate:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest

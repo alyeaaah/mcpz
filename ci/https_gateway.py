@@ -91,7 +91,7 @@ class Gateway:
 
 
 @contextmanager
-def gateway(hosts, grants, *, signer=None, adapt=None):
+def gateway(hosts, grants, *, signer=None, adapt=None, writes_enabled=True):
     with tempfile.TemporaryDirectory(prefix="mcpz-https-") as tmp, socket.socket() as sock:
         directory = Path(tmp).resolve()
         sock.bind(("127.0.0.1", 0))
@@ -114,7 +114,7 @@ def gateway(hosts, grants, *, signer=None, adapt=None):
             enabled=True, issuer=ISSUER + "/", audience="mcpz-test", jwks_uri=ISSUER + "/jwks", base_url=base, required_scopes=["mcp:read"]))
         state = directory / "state" / "state.db"
         manager = SshSessionManager(Config(server=server_config, hosts=hosts, grants=grants, security=SecurityConfig(
-            writes_enabled=True, state_path=str(state), approval_audience="operator", approval_origin=base, approval_signing_key_path=signer,
+            writes_enabled=writes_enabled, state_path=str(state), approval_audience="operator", approval_origin=base, approval_signing_key_path=signer,
             dashboard=DashboardConfig("fixture", ISSUER + "/authorize", ISSUER + "/token"))))
         if adapt:
             adapt(manager)
