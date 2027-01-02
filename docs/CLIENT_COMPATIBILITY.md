@@ -32,7 +32,8 @@ Why some cells are not tested:
 - **Interactive sign-in** of any client against a real provider. Discovery
   metadata (RFC 9728) was verified; clients were given a signed test token.
 
-Treat "not tested" as unsupported until someone completes the steps below.
+Treat "not tested" as unverified for that client or configuration; it is not a
+claim of incompatibility.
 
 ## Reproduce
 
@@ -99,8 +100,8 @@ The isolated pytest environment emitted a non-blocking warning for the missing
 asyncio fixture-loop configuration option.
 
 Real interactive identity-provider login, signed-in coding-agent tool calls,
-ChatGPT and Claude web connector UAT remain unverified. A local-only test is not
-full #25 acceptance; any revised scope must be recorded explicitly by the owner.
+ChatGPT and Claude web connector UAT remain unverified. The local tests did not satisfy the original all-client acceptance scope. See
+the owner-approved MVP scope below.
 
 ## Mac local UAT (2027-01-02, Refs #25)
 
@@ -126,7 +127,31 @@ fixture CA. No live managed endpoint was accessed.
 Mac Claude Code `2.1.20` was installed, but signed-in status could not be
 confirmed; Gemini CLI was not installed. Their prior cloud connection-only
 results remain the limit of verified use. Real OAuth consent and ChatGPT/Claude
-web connectors remain untested; #25 is not fully accepted.
+web connectors remain untested.
+
+The final Mac retest on 2027-01-02 used the published PR #49 candidate
+`e2c8d0cbb822cb82713af8f93bc1628a8d02cd66` (tree
+`3f040c8e71e9fa393784b447367e141f697f38ac`) with a clean checkout and no
+local patches. Native `services_list`, `plan_services_change`, and `job_status`
+all completed. The job status result and fixture database both reported
+`succeeded`; no job existed before separate fixture approval. The temporary
+fixture and checkout were removed.
+
+## Owner-approved Codex-first MVP scope (Refs #25)
+
+On 2027-01-02 the owner explicitly selected Codex first and authorized work
+on #26 after #25 acceptance. The release client requirement is the verified
+local Codex CLI approval-gated flow plus FastMCP/Inspector protocol regressions.
+This supersedes the original requirement that all eligible model clients
+complete authenticated tool calls for the initial MVP. The exact-candidate Mac
+UAT above satisfies this revised client scope; it does not authorize real
+server access or claim real OAuth consent. Remaining client UAT is deferred
+to [#50](https://github.com/alyeaaah/mcpz/issues/50) (Claude Code),
+[#51](https://github.com/alyeaaah/mcpz/issues/51) (Gemini CLI), and
+[#52](https://github.com/alyeaaah/mcpz/issues/52) (real OAuth, ChatGPT and
+Claude web connectors). These are unverified, not dropped compatibility goals.
+#26 exact staging release gate and #27 staged rollout remain separate; no real
+deployment or external connector configuration has been authorized.
 
 ## Connect a client
 
@@ -145,7 +170,7 @@ To record a new result, add the client's exact version, date and outcome to the
 table. To disconnect a client, remove its grants and restart, and revoke it at
 the identity provider.
 
-## Owner-led UAT sign-off (Refs #25)
+## Owner-led UAT sign-off (Refs #25, #50–#52)
 
 Run against an explicitly approved isolated gateway and disposable target only.
 Do not use a real managed server for connector acceptance. Do not log bearer
@@ -164,6 +189,7 @@ identity-provider registration method, and PASS/FAIL/unavailable reason for:
 
 Use one disposable service or container as the write target; restore its initial
 state and revoke temporary credentials after each session. Record sanitized
-results in issue #25. If no account, public HTTPS hostname or real provider is
-available, mark the affected client unsupported/unverified, not passed. No
+results in the relevant client acceptance issue (#25 or #50–#52). If no account,
+reachable HTTPS endpoint or real provider is available, mark the affected client
+unverified, not passed. No
 model-provider API key is required by MCPZ itself.
