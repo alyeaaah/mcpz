@@ -24,7 +24,7 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     env:
-      TRANSFER_PREDECESSOR: 46f04e0981f0545582fe84163243444c29145fd4  # pragma: allowlist secret (public git commit SHA)
+      TRANSFER_PREDECESSOR: 657eecbaf1e5b76159eb349913c0f78a3a8efc04  # pragma: allowlist secret (public git commit SHA)
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -49,7 +49,9 @@ jobs:
         run: bash ci/ssh-fixture/run.sh
       - name: Typed target operations on a disposable Ubuntu target
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
-        run: bash ci/operations-fixture/run.sh
+        env:
+          SCANNED_IMAGE_ID: ${{ steps.image-build.outputs.image_id }}
+        run: bash ci/operations-fixture/run.sh --pinned-image "$SCANNED_IMAGE_ID" "$GITHUB_SHA"
       - name: MCP client flow over TLS with signed tokens
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         run: PYTHONPATH=src python ci/interop_smoke.py
@@ -59,8 +61,15 @@ jobs:
       - name: Rollout rehearsal with the production Compose file
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
         run: bash ci/rollout/rehearse.sh
-      - name: Scan the built image (OS packages, Python libraries and secrets)
+      - name: Verify exact built image identity before scan
+        id: verify-image-before-scan
         if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        env:
+          SCANNED_IMAGE_ID: ${{ steps.image-build.outputs.image_id }}
+        run: bash ci/rollout/verify-image.sh mcpz-ci:local "$SCANNED_IMAGE_ID" "$GITHUB_SHA"
+      - name: Scan the built image (OS packages, Python libraries and secrets)
+        id: image-scan
+        if: ${{ !cancelled() && steps.verify-image-before-scan.conclusion == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.70.0
@@ -75,8 +84,12 @@ jobs:
           cache: 'false'
           timeout: 10m
       - name: No-network private client probe of the same image
-        if: ${{ !cancelled() && steps.image-build.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.image-scan.conclusion == 'success' }}
+        env:
+          SCANNED_IMAGE_ID: ${{ steps.image-build.outputs.image_id }}
         run: |
+          set -euo pipefail
+          bash ci/rollout/verify-image.sh mcpz-ci:local "$SCANNED_IMAGE_ID" "$GITHUB_SHA"
           # State readiness needs 64 MiB free after SQLite and TLS fixtures are created.
           docker run --rm --network none --read-only \
             --tmpfs /tmp:size=128m,mode=1777,noexec,nosuid,nodev \
@@ -84,7 +97,7 @@ jobs:
             --memory 512m --memory-swap 512m --cpus 1 --pids-limit 128 \
             --mount "type=bind,src=$PWD/ci,dst=/probe,readonly" \
             --env PYTHONPATH=/app/src:/probe --entrypoint python \
-            mcpz-ci:local /probe/rollout/private_probe.py
+            "$SCANNED_IMAGE_ID" /probe/rollout/private_probe.py
       # One owner-authorized #27 transfer. Only the first attempt of the push
       # advancing staging from the reviewed predecessor may upload ciphertext.
       - name: Encrypt the exact scanned image for one-time private transfer

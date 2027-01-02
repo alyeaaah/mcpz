@@ -1,12 +1,29 @@
 #!/usr/bin/env bash
-# Builds its own images. Internal network, synthetic keys,
+# Builds isolated fixture images; CI must reuse its recorded gateway image.
+# Internal network, synthetic keys,
 # no published port, no privileged container and no Docker socket mount.
 set -euo pipefail
+local_image=""
+case ${1:-} in
+  --pinned-image)
+    image=${2:?expected image ID}; revision=${3:?expected git SHA}
+    bash ci/rollout/verify-image.sh mcpz-ci:local "$image" "$revision"
+    shift 3
+    ;;
+  --build-local)
+    # A developer-only build can never replace the recorded CI tag.
+    local_image="mcpz-operations-local:$$"
+    image="$local_image"
+    shift
+    ;;
+  *) echo "Use --pinned-image IMAGE_ID REVISION or --build-local (optional suite names follow)" >&2; exit 2 ;;
+esac
 work=$(mktemp -d)
 name="mcpz-operations-$$"
 cleanup() {
   docker rm -f "$name-ca" "$name" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
+  if [[ -n "$local_image" ]]; then docker image rm "$local_image" >/dev/null 2>&1 || true; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -15,7 +32,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$work/privileged"
 openssl genpkey -algorithm ED25519 -out "$work/approval-signer.pem"
 chmod 0600 "$work/approval-signer.pem"
 openssl pkey -in "$work/approval-signer.pem" -pubout -out "$work/approval-public.pem"
-docker build -q -t mcpz-ci:local . >/dev/null
+if [[ -n "$local_image" ]]; then docker build -q -t "$local_image" . >/dev/null; fi
 docker build -q -t mcpz-ci-fixture:local -f ci/ssh-fixture/Dockerfile . >/dev/null
 docker build -q -t mcpz-ci-operations:local -f ci/operations-fixture/Dockerfile . >/dev/null
 docker network create --internal "$name" >/dev/null
@@ -56,7 +73,7 @@ smoke() {
     --mount "type=bind,src=$work,dst=/keys,readonly" \
     --mount "type=bind,src=$PWD/ci/operations-fixture,dst=/fixture,readonly" \
     --mount "type=bind,src=$PWD/ci/https_gateway.py,dst=/shared/https_gateway.py,readonly" \
-    --entrypoint python mcpz-ci:local "/fixture/smoke_$1.py"
+    --entrypoint python "$image" "/fixture/smoke_$1.py"
 }
 for suite in ${*:-system docker_install nginx tls git e2e}; do
   if [ "$suite" = tls ]; then  # The manual operator step: registering the ACME account.

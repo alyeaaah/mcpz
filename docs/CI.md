@@ -9,7 +9,7 @@ python -m pip install --require-hashes --only-binary=:all: -r ci/requirements.lo
 bash ci/check.sh
 docker build -t mcpz-ci:local .
 bash ci/ssh-fixture/run.sh
-bash ci/operations-fixture/run.sh
+bash ci/operations-fixture/run.sh --build-local
 PYTHONPATH=src python ci/interop_smoke.py
 PYTHONPATH=src python ci/docker_integration.py
 bash ci/rollout/rehearse.sh
@@ -27,3 +27,5 @@ The MVP completion integration PR from `feat/mvp-completion` to `staging` runs t
 Run full `Tests` workflow on staging with manual dispatch, or merge a dedicated PR updating `ci/batch-request.txt` if manual dispatch is not available before the first main release. The release gate requires a completed successful batch for the exact current staging SHA and ancestry from main. A maintainer must configure required `release-gate` status checks and restrict direct pushes to main; workflow code alone is not branch protection.
 
 Rollback: revert the issue PR on staging, rerun checks. Never use a previous vulnerable dependency lock for live deployment. Docker smoke, image scan and resource/security end-to-end gates must be validated before release. No production deployment in this issue.
+
+The hosted operations fixture receives the recorded image ID and OCI revision from the pinned build, verifies the `mcpz-ci:local` tag, and runs the immutable ID instead of rebuilding it. Local fixture builds require `--build-local` and use a separate disposable tag. The scan and private probe verify the same identity; export fails closed on any mismatch.

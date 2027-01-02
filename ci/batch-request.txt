@@ -1,1 +1,1 @@
-2027-01-02: owner-authorized second #27 batch; private probe tmpfs headroom; one-time encrypted transfer (Refs #27)
+2027-01-02: final owner-authorized single #27 batch; pinned image identity and encrypted-only transfer (Refs #27)
