@@ -5,7 +5,11 @@ approval before running any of this on a real VPS or publishing an image.** Ever
 name below is a placeholder; keep real addresses and keys out of the repository.
 
 `bash ci/rollout/rehearse.sh` rehearses steps 1–3, upgrades, rollback and restore
-locally with this Compose file and synthetic keys.
+locally with this Compose file and synthetic keys. The exact staging batch
+[53179696842](https://github.com/alyeaaah/mcpz/actions/runs/53179696842)
+rehearsed this on an ephemeral GitHub Actions runner and passed. See
+[release evidence](RELEASE_EVIDENCE.md) for the commit and measured limits;
+that is not an approval to access or deploy to a real VPS.
 
 ## 1. Prepare the gateway host
 
@@ -135,3 +139,28 @@ work on the servers first.
 For a job in `outcome_unknown`, log in over your own SSH access, compare the server
 with the plan shown in the dashboard, and fix it by hand. Target backups are under
 `/var/lib/mcpz-target/`. Do not approve the same change again until you know.
+
+## Owner rollout acceptance record (Refs #27)
+
+Record the following without hostnames, IPs, credentials, key fingerprints,
+tokens or private audit contents in GitHub. Use an isolated non-production
+gateway and disposable target with no existing workloads first. If any check
+fails or the environment cannot be isolated, stop and leave production alone.
+
+| Gate | Required evidence |
+| --- | --- |
+| Authorization | Owner approval for this specific environment and scope; separate approval for production and publishing |
+| Release | Exact validated staging SHA, main merge SHA, reviewed release notes and image identifier |
+| Capacity | Preflight passes: at least 768 MiB memory headroom, 3 GiB disk, dedicated port, no conflicts; record resource numbers only |
+| Isolation | Private directory/keys, non-root, no privileged mode or Docker socket, loopback app port; existing services unchanged |
+| Network | Verify TLS/certificate, firewall and egress from independent client; /health 200, unauthenticated /mcp 401, external /ready 404 |
+| Read-only | Verify expected aliases only, valid read, denied write; check resource and audit during observation window |
+| Approved write | Distinct human approves one reversible disposable-target operation; before approval/rejection/replay produce no side effect |
+| Recovery | Emergency stop, direct SSH recovery path, encrypted off-site backup and restore tested; rollback to prior healthy image/state |
+| Sign-off | Any failures/limitations noted, test-only grants revoked, no production access until owner separately approves |
+
+The fixture rehearses capacity, private directories, container limits, TLS entry,
+bad upgrade rejection, rollback, restore and clean stop. Actual host capacity,
+network/firewall, real provider authentication, off-site backup, and staged
+observation cannot be inferred from that test. Keep the release candidate
+version from [release notes](releases/3.0.0rc1.md) until release approval.
